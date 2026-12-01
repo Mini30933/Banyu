@@ -2,6 +2,7 @@ package com.roubao.autopilot.ui.screens
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.animateItemPlacement
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roubao.autopilot.agent.AgentState
+import com.roubao.autopilot.ui.BanyuMotion
+import com.roubao.autopilot.ui.campfireEnter
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.Primary
 import com.roubao.autopilot.ui.theme.Secondary
@@ -228,18 +232,19 @@ fun PresetCommandsView(
             modifier = Modifier.padding(bottom = 16.dp)
         )
 
-        presetCommands.chunked(2).forEach { rowCommands ->
+        presetCommands.chunked(2).forEachIndexed { rowIndex, rowCommands ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                rowCommands.forEach { preset ->
+                rowCommands.forEachIndexed { colIndex, preset ->
                     PresetCommandCard(
                         preset = preset,
                         onClick = { onCommandClick(preset.command) },
-                        modifier = Modifier.weight(1f)
+                        // 全局动效（v1.16）：预设指令卡片错峰淡入 + 轻微上移落定
+                        modifier = Modifier.weight(1f).campfireEnter(rowIndex * 2 + colIndex)
                     )
                 }
                 // 如果是奇数，补一个空白
@@ -295,6 +300,7 @@ fun PresetCommandCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ExecutionLogView(
     logs: List<String>,
@@ -319,7 +325,9 @@ fun ExecutionLogView(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             items(logs) { log ->
-                LogItem(log = log)
+                Box(modifier = Modifier.animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))) {
+                    LogItem(log = log)
+                }
             }
         }
     }

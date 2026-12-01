@@ -1,11 +1,15 @@
 package com.roubao.autopilot.ui.screens
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.animateItemPlacement
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,10 +32,14 @@ import androidx.compose.ui.unit.sp
 import com.roubao.autopilot.data.ExecutionRecord
 import com.roubao.autopilot.data.ExecutionStatus
 import com.roubao.autopilot.data.ExecutionStep
+import com.roubao.autopilot.ui.BanyuMotion
+import com.roubao.autopilot.ui.enterOnce
+import com.roubao.autopilot.ui.rememberSeenKeys
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.Primary
 import com.roubao.autopilot.ui.theme.Secondary
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HistoryScreen(
     records: List<ExecutionRecord>,
@@ -39,6 +47,8 @@ fun HistoryScreen(
     onDeleteRecord: (String) -> Unit
 ) {
     val colors = BaoziTheme.colors
+    // 已播过入场动画的记录 key（切出屏幕即重置，下次进屏幕重新错峰入场）
+    val seenRecordKeys = rememberSeenKeys()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -98,15 +108,22 @@ fun HistoryScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(
+                itemsIndexed(
                     items = records,
-                    key = { it.id }
-                ) { record ->
-                    HistoryRecordCard(
-                        record = record,
-                        onClick = { onRecordClick(record) },
-                        onDelete = { onDeleteRecord(record.id) }
-                    )
+                    key = { _, record -> record.id }
+                ) { index, record ->
+                    // 全局动效（v1.16）：卡片错峰淡入 + 轻微上移落定；删除后其余卡片平滑跟位
+                    Box(
+                        modifier = Modifier
+                            .animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))
+                            .enterOnce(seenRecordKeys, record.id, index)
+                    ) {
+                        HistoryRecordCard(
+                            record = record,
+                            onClick = { onRecordClick(record) },
+                            onDelete = { onDeleteRecord(record.id) }
+                        )
+                    }
                 }
             }
         }

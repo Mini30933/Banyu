@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -32,6 +33,7 @@ import com.roubao.autopilot.controller.AccessibilityBridge
 import com.roubao.autopilot.controller.AppScanner
 import com.roubao.autopilot.controller.DeviceController
 import com.roubao.autopilot.data.*
+import com.roubao.autopilot.ui.BanyuMotion
 import com.roubao.autopilot.ui.SwarmLaunchAnimation
 import com.roubao.autopilot.ui.screens.*
 import com.roubao.autopilot.ui.theme.*
@@ -296,11 +298,24 @@ class MainActivity : ComponentActivity() {
                         onBack = { selectedRecord = null }
                     )
                 } else {
-                    // 主页面切换
+                    // 主页面切换：全局动效（v1.16）——淡入 + 轻微滑入 + 缩放落定，快进慢停
                     AnimatedContent(
                         targetState = currentScreen,
                         transitionSpec = {
-                            fadeIn() togetherWith fadeOut()
+                            (fadeIn(tween(BanyuMotion.ScreenMs, easing = BanyuMotion.EaseOut)) +
+                                scaleIn(
+                                    initialScale = 0.98f,
+                                    animationSpec = tween(BanyuMotion.ScreenMs, easing = BanyuMotion.EaseOut)
+                                ) +
+                                slideInHorizontally(
+                                    initialOffsetX = { it / 24 },
+                                    animationSpec = tween(BanyuMotion.ScreenMs, easing = BanyuMotion.EaseOut)
+                                )) togetherWith
+                                (fadeOut(tween(200)) +
+                                    scaleOut(
+                                        targetScale = 0.99f,
+                                        animationSpec = tween(200)
+                                    ))
                         },
                         label = "screen"
                     ) { screen ->

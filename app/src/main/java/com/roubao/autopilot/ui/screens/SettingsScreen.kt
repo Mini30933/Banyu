@@ -642,7 +642,7 @@ fun SettingsScreen(
             SettingsItem(
                 icon = Icons.Default.Star,
                 title = "检查更新",
-                subtitle = "从 GitHub 检查新版本，非强制更新",
+                subtitle = "",
                 onClick = { onCheckUpdate?.invoke() }
             )
         }
@@ -904,15 +904,18 @@ fun SettingsItem(
                 color = colors.textPrimary
             )
             Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = subtitle,
-                fontSize = 14.sp,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 140.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
+            // 小字为空时不占位（v1.16：“检查更新”只留标题，不写来源）
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 14.sp,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 140.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             if (trailing != null) {
                 trailing()
             } else {

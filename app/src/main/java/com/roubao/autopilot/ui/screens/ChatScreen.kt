@@ -1,5 +1,6 @@
 package com.roubao.autopilot.ui.screens
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,7 +8,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.animateItemPlacement
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,8 +49,11 @@ import com.roubao.autopilot.data.ChatMessage
 import com.roubao.autopilot.data.ChatRepository
 import com.roubao.autopilot.data.ChatSession
 import com.roubao.autopilot.data.contextTokensFor
+import com.roubao.autopilot.ui.BanyuMotion
 import com.roubao.autopilot.ui.LaunchTargets
+import com.roubao.autopilot.ui.enterOnce
 import com.roubao.autopilot.ui.launchRect
+import com.roubao.autopilot.ui.rememberSeenKeys
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.vlm.VLMClient
 import kotlinx.coroutines.launch
@@ -142,6 +148,8 @@ var isSending by remember { mutableStateOf(false)}
 var pendingImage by remember { mutableStateOf<String?>(null)}
 val listState = rememberLazyListState()
 val scope = rememberCoroutineScope()
+// 已播过入场动画的消息 key（切会话即重置；滚出再滚回不再重播）
+val seenMessageKeys = rememberSeenKeys()
 val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
 if (uri != null) {
 scope.launch {
@@ -690,8 +698,18 @@ modifier = Modifier
 verticalArrangement = Arrangement.spacedBy(10.dp),
 contentPadding = PaddingValues(vertical = 12.dp)
 ) {
-items(messages) { msg ->
+itemsIndexed(
+messages,
+key = { _, msg -> "${msg.timestamp}-${msg.role}-${msg.content.hashCode()}" }
+) { index, msg ->
+// 全局动效（v1.16）：新消息淡入 + 轻微上移落定；旧消息上下移动时平滑跟位
+Box(
+modifier = Modifier
+.animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))
+.enterOnce(seenMessageKeys, "${msg.timestamp}-${msg.role}-${msg.content.hashCode()}", index)
+) {
 ChatBubble(msg)
+}
 }
 if (isSending) {
 item {
@@ -1061,7 +1079,7 @@ modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
 }
 items(groupSessions, key = { it.id}) { session ->
 val isCurrent = session.id == currentId
-Box {
+Box(modifier = Modifier.animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))) {
 Row(
 modifier = Modifier
 .fillMaxWidth()
