@@ -5,8 +5,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableSet
-import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -70,6 +68,6 @@ fun Modifier.enterOnce(seen: MutableSet<String>, key: String, index: Int = 0): M
         if (isNew) campfireEnter(index = index, key = key) else this
     }
 
-/** 新建一个“已播过”集合，供 enterOnce 使用。 */
+/** 新建一个“已播过”集合，供 enterOnce 使用。普通集合即可：enterOnce 只在 remember(key) 里 add 一次，不需要快照状态。 */
 @Composable
-fun rememberSeenKeys(): MutableSet<String> = remember { mutableStateSetOf() }
+fun rememberSeenKeys(): MutableSet<String> = remember { mutableSetOf() }
