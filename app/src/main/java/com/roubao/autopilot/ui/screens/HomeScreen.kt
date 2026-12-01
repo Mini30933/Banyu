@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.roubao.autopilot.agent.AgentState
 import com.roubao.autopilot.ui.BanyuMotion
 import com.roubao.autopilot.ui.campfireEnter
+import com.roubao.autopilot.ui.iosClickable
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.Primary
 import com.roubao.autopilot.ui.theme.Secondary
@@ -264,7 +266,7 @@ fun PresetCommandCard(
     val colors = BaoziTheme.colors
     Card(
         modifier = modifier
-            .clickable(onClick = onClick),
+            .iosClickable(RoundedCornerShape(16.dp), onClick),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = colors.backgroundCard
@@ -323,7 +325,7 @@ fun ExecutionLogView(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            items(logs) { log ->
+            itemsIndexed(logs, key = { index, _ -> index }) { _, log ->
                 Box(modifier = Modifier.animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))) {
                     LogItem(log = log)
                 }

@@ -33,6 +33,7 @@ import com.roubao.autopilot.data.ExecutionStatus
 import com.roubao.autopilot.data.ExecutionStep
 import com.roubao.autopilot.ui.BanyuMotion
 import com.roubao.autopilot.ui.enterOnce
+import com.roubao.autopilot.ui.iosClickable
 import com.roubao.autopilot.ui.rememberSeenKeys
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.Primary
@@ -164,7 +165,7 @@ fun HistoryRecordCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .iosClickable(RoundedCornerShape(16.dp), onClick),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = colors.backgroundCard)
     ) {

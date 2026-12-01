@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roubao.autopilot.tools.ToolManager
+import com.roubao.autopilot.ui.iosClickable
 import com.roubao.autopilot.ui.theme.BaoziTheme
 
 /**
@@ -240,7 +241,7 @@ fun AgentCard(agent: AgentInfo) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { expanded = !expanded },
+            .iosClickable(RoundedCornerShape(16.dp)) { expanded = !expanded },
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = colors.backgroundCard)
     ) {

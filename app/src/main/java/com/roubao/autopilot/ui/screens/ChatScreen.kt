@@ -5,6 +5,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,6 +53,7 @@ import com.roubao.autopilot.data.contextTokensFor
 import com.roubao.autopilot.ui.BanyuMotion
 import com.roubao.autopilot.ui.LaunchTargets
 import com.roubao.autopilot.ui.enterOnce
+import com.roubao.autopilot.ui.iosPressScale
 import com.roubao.autopilot.ui.launchRect
 import com.roubao.autopilot.ui.rememberSeenKeys
 import com.roubao.autopilot.ui.theme.BaoziTheme
@@ -1078,14 +1081,19 @@ modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
 }
 items(groupSessions, key = { it.id}) { session ->
 val isCurrent = session.id == currentId
+val rowSource = remember { MutableInteractionSource() }
+val rowIndication = LocalIndication.current
 Box(modifier = Modifier.animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))) {
 Row(
 modifier = Modifier
 .fillMaxWidth()
 .padding(horizontal = 8.dp, vertical = 2.dp)
+.iosPressScale(rowSource)
 .clip(RoundedCornerShape(12.dp))
 .background(if (isCurrent) colors.backgroundCard else Color.Transparent)
 .combinedClickable(
+interactionSource = rowSource,
+indication = rowIndication,
 onClick = {
 if (multiSelectMode) {
 selectedIds = if (session.id in selectedIds) {

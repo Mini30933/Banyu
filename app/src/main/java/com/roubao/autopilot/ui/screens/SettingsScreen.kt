@@ -65,6 +65,7 @@ import com.roubao.autopilot.data.ChatSession
 import com.roubao.autopilot.data.DeepSeekImporter
 import com.roubao.autopilot.data.contextSourceFor
 import com.roubao.autopilot.data.contextTokensFor
+import com.roubao.autopilot.ui.iosClickable
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.ThemeMode
 import com.roubao.autopilot.utils.CrashHandler
@@ -881,7 +882,7 @@ fun SettingsItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 3.dp)
-            .clickable(onClick = onClick),
+            .iosClickable(RoundedCornerShape(18.dp), onClick),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = colors.backgroundCard)
     ) {
@@ -957,6 +958,7 @@ fun ThemeSelectDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { onSelect(mode) },
                         shape = RoundedCornerShape(8.dp),
                         color = if (isSelected) colors.primary.copy(alpha = 0.15f) else Color.Transparent
@@ -1124,6 +1126,7 @@ fun ModelSelectDialogWithFetch(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { onSelect(defaultModel) },
                     shape = RoundedCornerShape(10.dp),
                     color = if (isDefaultSelected) colors.primary.copy(alpha = 0.15f) else colors.backgroundInput
@@ -1211,6 +1214,7 @@ fun ModelSelectDialogWithFetch(
                     Surface(
                         modifier = Modifier
                             .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(enabled = customModel.isNotBlank()) {
                                 onSelect(customModel.trim())
                             },
@@ -1395,6 +1399,7 @@ fun ModelSelectDialogWithFetch(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable { onSelect(model) },
                             shape = RoundedCornerShape(8.dp),
                             color = if (isSelected) colors.primary.copy(alpha = 0.15f) else Color.Transparent
@@ -1717,6 +1722,7 @@ fun MaxStepsDialog(
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable { steps = preset.toFloat() },
                             shape = RoundedCornerShape(8.dp),
                             color = if (steps.toInt() == preset) colors.primary else colors.backgroundInput
@@ -1785,6 +1791,7 @@ fun ProviderSelectDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 selectedProviderId = provider.id
                                 onSelectProvider(provider)
@@ -2047,6 +2054,7 @@ fun ControlModeDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { onSelect(mode) },
                         shape = RoundedCornerShape(8.dp),
                         color = if (isSelected) colors.primary.copy(alpha = 0.15f) else Color.Transparent
@@ -2667,6 +2675,7 @@ fun CompressionModelDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable { model = m },
                             shape = RoundedCornerShape(8.dp),
                             color = if (model == m) colors.primary.copy(alpha = 0.18f) else colors.backgroundInput
@@ -2853,6 +2862,7 @@ fun ContextLengthDialog(
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable { text = v.toString() },
                             shape = RoundedCornerShape(8.dp),
                             color = if (text == v.toString()) colors.primary else colors.backgroundInput
