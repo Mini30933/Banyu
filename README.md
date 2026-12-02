@@ -32,11 +32,14 @@
 - **元素树感知**：操控时优先把无障碍 UI 元素树（带索引）发给模型，按元素直达点击，不再靠猜截图坐标；坐标路径作为游戏/网页等场景的兜底
 - **长期记忆**：跨会话记住偏好、关系进展和重要事件；记忆达到 8000 字时自动由模型压缩 —— 最新 10% 保留原文，其余浓缩成摘要，不丢关键信息
 - **够长的陪伴**：单任务最多 300 步，单次回复 max_tokens 8192，长对话不怕被截断
-- **Swarm 启动动画**：冷启动时 20 只彩色小光标在屏幕上协作、打字、发送，再汇成标志 —— 只播一次，点一下就跳过
+- **DeepSeek 记录搬家**：设置里导入 DeepSeek 导出的聊天记录包，旧会话整包接进来接着聊——实测 103 个会话、11,495 条消息一条不丢
+- **图片输入**：照片、截图直接发给它，它看得懂、聊得下去
+- **流畅动效**：全局 iOS 式点击与滑动手感（按压缩放、弹簧回弹、高亮贴合圆角），v1.16 起
+- **Swarm 启动动画**：冷启动时 4 个光标分工协作——描标志、扫字、写问候、点发送——在真实主页上无缝收尾，只播一次，点一下就跳过
 
 ## 快速开始
 
-1. **下载安装**：到 [Releases](https://github.com/Mini30933/Banyu/releases) 下载最新 APK 安装（Android 8.0+）
+1. **下载安装**（Android 8.0+）：国内推荐 [Gitee 直连下载最新 APK](https://gitee.com/mini30933/banyu/releases/download/v1.16/Banyu.apk)；也可以到 [GitHub Releases](https://github.com/Mini30933/Banyu/releases) 下载。覆盖安装不丢数据，应用内会自动检查更新。
 2. **配置模型**：打开「设置」，填入任意 OpenAI 兼容接口的地址、API Key 和模型名（需要支持看图的视觉模型才能操控手机），可一键拉取模型列表
 3. **选一种控制方式**：
    - Shizuku：按应用内指引发起授权
@@ -57,4 +60,4 @@ Kotlin · Jetpack Compose / Material 3 · OkHttp · Shizuku · libadb-android ·
 
 ## English (brief)
 
-**Banyu** is a chat-first Android AI companion: give it a persona ("character setting") and it chats with you in character — and when you ask, it takes over the phone and operates apps for you. Features multi-session chat with a DeepSeek-style UI, three control backends (Shizuku / Accessibility / ADB wireless debugging), accessibility-tree perception with index-based element actions, and long-term memory with model-based compression (at 8,000 chars: newest 10% verbatim + summarized digest). Based on the MIT-licensed [roubao](https://github.com/Turbo1123/roubao) project. Grab the APK from [Releases](https://github.com/Mini30933/Banyu/releases). Contact the author: Mini30933@qq.com.
+**Banyu** is a chat-first Android AI companion: give it a persona ("character setting") and it chats with you in character — and when you ask, it takes over the phone and operates apps for you. Features multi-session chat with a DeepSeek-style UI, three control backends (Shizuku / Accessibility / ADB wireless debugging), accessibility-tree perception with index-based element actions, and long-term memory with model-based compression (at 8,000 chars: newest 10% verbatim + summarized digest). Based on the MIT-licensed [roubao](https://github.com/Turbo1123/roubao) project. Grab the APK from [Gitee (fast in mainland China)](https://gitee.com/mini30933/banyu/releases/download/v1.16/Banyu.apk) or [GitHub Releases](https://github.com/Mini30933/Banyu/releases). Contact the author: Mini30933@qq.com.
