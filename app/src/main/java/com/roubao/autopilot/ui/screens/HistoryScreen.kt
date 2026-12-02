@@ -115,7 +115,7 @@ fun HistoryScreen(
                     // 全局动效（v1.16）：卡片错峰淡入 + 轻微上移落定；删除后其余卡片平滑跟位
                     Box(
                         modifier = Modifier
-                            .animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))
+                            .animateItemPlacement(BanyuMotion.ItemPlacementSpring)
                             .enterOnce(seenRecordKeys, record.id, index)
                     ) {
                         HistoryRecordCard(

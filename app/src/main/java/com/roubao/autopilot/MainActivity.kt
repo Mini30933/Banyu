@@ -298,23 +298,23 @@ class MainActivity : ComponentActivity() {
                         onBack = { selectedRecord = null }
                     )
                 } else {
-                    // 主页面切换：全局动效（v1.16）——淡入 + 轻微滑入 + 缩放落定，快进慢停
+                    // 主页面切换：苹果式弹簧——滑入/缩放走弹簧落定，淡入走 ease-out
                     AnimatedContent(
                         targetState = currentScreen,
                         transitionSpec = {
-                            (fadeIn(tween(BanyuMotion.ScreenMs, easing = BanyuMotion.EaseOut)) +
+                            (fadeIn(tween(240, easing = BanyuMotion.EaseOut)) +
                                 scaleIn(
-                                    initialScale = 0.98f,
-                                    animationSpec = tween(BanyuMotion.ScreenMs, easing = BanyuMotion.EaseOut)
+                                    initialScale = 0.97f,
+                                    animationSpec = BanyuMotion.ScreenSpring
                                 ) +
                                 slideInHorizontally(
-                                    initialOffsetX = { it / 24 },
-                                    animationSpec = tween(BanyuMotion.ScreenMs, easing = BanyuMotion.EaseOut)
+                                    initialOffsetX = { it / 18 },
+                                    animationSpec = BanyuMotion.ScreenSlideSpring
                                 )) togetherWith
-                                (fadeOut(tween(200)) +
+                                (fadeOut(tween(160)) +
                                     scaleOut(
                                         targetScale = 0.99f,
-                                        animationSpec = tween(200)
+                                        animationSpec = BanyuMotion.ScreenSpring
                                     ))
                         },
                         label = "screen"

@@ -22,28 +22,51 @@ import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
 
 /**
- * 全局动效规范（v1.16，Campfire 风格的动效部分）。
+ * 全局动效规范（苹果式弹簧物理，用户 2026-12-02 定）。
  *
  * 只改动效、不改视觉：配色、字号、布局全部保持原样。
- * - 快进慢停：CubicBezier(0.22, 1, 0.36, 1)，进场快、落点柔和收住
- * - 文字/卡片分行错峰淡入 + 轻微上移落定
- * - 卡片滑入带缩放落定（由屏幕切换过渡 + enterOnce 共同实现）
+ * - 位置/缩放走解析弹簧：速度全程连续，落点轻过冲约 1% 后柔和静止，
+ *   是 iOS 那种「像真实物体」的顺滑，不是卡通弹跳
+ * - 透明度/模糊走快进慢停 ease-out，不过冲
+ * - 文字/卡片分行错峰：弹簧上移 + 缩放落定 + 淡入
  */
 object BanyuMotion {
-    /** 快进慢停，与 Campfire 视频里卡片入场的 easing 一致 */
+    /** 快进慢停（透明度等不过冲的量用它） */
     val EaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
-    /** 屏幕切换时长 */
+    /** 入场弹簧：ζ=0.82、刚度 380，过冲约 1.1%，苹果式落定 */
+    val EnterSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 380f)
+
+    /** 屏幕切换弹簧：稍稳一点，ζ=0.85、刚度 380 */
+    val ScreenSpring = spring<Float>(dampingRatio = 0.85f, stiffness = 380f)
+
+    /** 屏幕滑入弹簧（slideInHorizontally 用，IntOffset 型） */
+    val ScreenSlideSpring = spring<androidx.compose.ui.unit.IntOffset>(
+        dampingRatio = 0.85f, stiffness = 380f
+    )
+
+    /** 列表项跟位弹簧（animateItemPlacement 用） */
+    val ItemPlacementSpring = spring<androidx.compose.ui.unit.IntOffset>(
+        dampingRatio = 0.85f, stiffness = 380f
+    )
+
+    /** 按压弹簧：ζ=0.8、刚度 500，按下跟手、松开柔和回弹 */
+    val PressSpring = spring<Float>(dampingRatio = 0.8f, stiffness = 500f)
+
+    /** 屏幕切换淡入时长 */
     const val ScreenMs = 350
 
-    /** 单条内容（消息/卡片）入场时长 */
-    const val ItemMs = 300
+    /** 单条内容淡入时长 */
+    const val ItemMs = 260
 
     /** 入场上移距离 */
-    const val RiseDp = 18f
+    const val RiseDp = 22f
 
-    /** 错峰延迟：每行 40ms，最多 240ms，避免长列表等太久 */
-    fun staggerDelay(index: Int): Long = (index * 40L).coerceAtMost(240L)
+    /** 入场起始缩放 */
+    const val EnterScale = 0.96f
+
+    /** 错峰延迟：每行 35ms，最多 210ms */
+    fun staggerDelay(index: Int): Long = (index * 35L).coerceAtMost(210L)
 }
 
 /**
@@ -53,17 +76,24 @@ object BanyuMotion {
 fun Modifier.campfireEnter(index: Int = 0, key: Any? = null): Modifier = composed {
     val alpha = remember(key) { Animatable(0f) }
     val offsetY = remember(key) { Animatable(BanyuMotion.RiseDp) }
+    val scale = remember(key) { Animatable(BanyuMotion.EnterScale) }
     LaunchedEffect(key) {
         delay(BanyuMotion.staggerDelay(index))
         alpha.animateTo(1f, tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))
     }
     LaunchedEffect(key) {
         delay(BanyuMotion.staggerDelay(index))
-        offsetY.animateTo(0f, tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))
+        offsetY.animateTo(0f, BanyuMotion.EnterSpring)
+    }
+    LaunchedEffect(key) {
+        delay(BanyuMotion.staggerDelay(index))
+        scale.animateTo(1f, BanyuMotion.EnterSpring)
     }
     graphicsLayer {
         this.alpha = alpha.value
         this.translationY = offsetY.value
+        this.scaleX = scale.value
+        this.scaleY = scale.value
     }
 }
 
@@ -93,7 +123,7 @@ fun Modifier.iosClickable(shape: Shape, onClick: () -> Unit): Modifier = compose
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        animationSpec = BanyuMotion.PressSpring,
         label = "iosPressScale"
     )
     this
@@ -110,7 +140,7 @@ fun Modifier.iosPressScale(interactionSource: MutableInteractionSource): Modifie
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.98f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        animationSpec = BanyuMotion.PressSpring,
         label = "iosPressScale"
     )
     graphicsLayer { scaleX = scale; scaleY = scale }

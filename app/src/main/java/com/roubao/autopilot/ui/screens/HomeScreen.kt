@@ -326,7 +326,7 @@ fun ExecutionLogView(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             itemsIndexed(logs, key = { index, _ -> index }) { _, log ->
-                Box(modifier = Modifier.animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))) {
+                Box(modifier = Modifier.animateItemPlacement(BanyuMotion.ItemPlacementSpring)) {
                     LogItem(log = log)
                 }
             }

@@ -707,7 +707,7 @@ key = { _, msg -> "${msg.timestamp}-${msg.role}-${msg.content.hashCode()}" }
 // 全局动效（v1.16）：新消息淡入 + 轻微上移落定；旧消息上下移动时平滑跟位
 Box(
 modifier = Modifier
-.animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))
+.animateItemPlacement(BanyuMotion.ItemPlacementSpring)
 .enterOnce(seenMessageKeys, "${msg.timestamp}-${msg.role}-${msg.content.hashCode()}", index)
 ) {
 ChatBubble(msg)
@@ -1083,7 +1083,7 @@ items(groupSessions, key = { it.id}) { session ->
 val isCurrent = session.id == currentId
 val rowSource = remember { MutableInteractionSource() }
 val rowIndication = LocalIndication.current
-Box(modifier = Modifier.animateItemPlacement(tween(BanyuMotion.ItemMs, easing = BanyuMotion.EaseOut))) {
+Box(modifier = Modifier.animateItemPlacement(BanyuMotion.ItemPlacementSpring)) {
 Row(
 modifier = Modifier
 .fillMaxWidth()
