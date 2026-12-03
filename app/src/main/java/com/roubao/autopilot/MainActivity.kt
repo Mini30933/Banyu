@@ -11,8 +11,18 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -239,37 +249,109 @@ class MainActivity : ComponentActivity() {
         }
 
         pendingUpdate?.let { info ->
-            AlertDialog(
-                onDismissRequest = { if (!updateDownloading && !info.force) pendingUpdate = null },
-                containerColor = colors.backgroundCard,
-                title = { Text("发现新版本 ${info.versionName}", color = colors.textPrimary) },
-                text = {
-                    Column {
-                        if (updateDownloading) {
-                            Text("正在下载更新… $updateProgress%", color = colors.textSecondary, fontSize = 14.sp)
-                            Spacer(Modifier.height(12.dp))
-                            LinearProgressIndicator(progress = updateProgress / 100f, modifier = Modifier.fillMaxWidth())
-                        } else {
+            // 更新弹窗（2026-12-03 按用户给的模板重做）：图标 + 版本对比 + 更新日志卡 + 下载进度
+            val dialogContext = LocalContext.current
+            val currentVersion = remember {
+                try {
+                    dialogContext.packageManager.getPackageInfo(dialogContext.packageName, 0).versionName ?: ""
+                } catch (e: Exception) { "" }
+            }
+            val dialogIcon = remember {
+                try {
+                    val d = dialogContext.packageManager.getApplicationIcon(dialogContext.packageName)
+                    val bmp = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bmp)
+                    d.setBounds(0, 0, 240, 240)
+                    d.draw(canvas)
+                    bmp.asImageBitmap()
+                } catch (e: Exception) { null }
+            }
+            Dialog(onDismissRequest = { if (!updateDownloading && !info.force) pendingUpdate = null }) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.backgroundCard,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (dialogIcon != null) {
+                            Image(
+                                bitmap = dialogIcon,
+                                contentDescription = null,
+                                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
+                            )
+                            Spacer(Modifier.height(16.dp))
+                        }
+                        Text(
+                            "发现新版本",
+                            color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            if (currentVersion.isNotBlank()) "v$currentVersion → v${info.versionName}" else "v${info.versionName}",
+                            color = colors.textSecondary, fontSize = 14.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.White.copy(alpha = 0.07f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text(
                                 info.notes.ifBlank { "有新版本可用。" },
-                                color = colors.textSecondary, fontSize = 14.sp
+                                color = colors.textPrimary, fontSize = 15.sp, lineHeight = 22.sp,
+                                modifier = Modifier.padding(16.dp)
                             )
                         }
-                    }
-                },
-                confirmButton = {
-                    TextButton(enabled = !updateDownloading, onClick = { startUpdateDownload(info) }) {
-                        Text(if (updateDownloading) "下载中…" else "立即更新", color = colors.primary)
-                    }
-                },
-                dismissButton = {
-                    if (!info.force) {
-                        TextButton(enabled = !updateDownloading, onClick = { pendingUpdate = null }) {
-                            Text("以后再说", color = colors.textSecondary)
+                        Spacer(Modifier.height(20.dp))
+                        if (updateDownloading) {
+                            LinearProgressIndicator(
+                                progress = updateProgress / 100f,
+                                color = colors.primary,
+                                trackColor = Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "正在下载 $updateProgress%",
+                                color = colors.textSecondary, fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        } else if (info.force) {
+                            Button(
+                                onClick = { startUpdateDownload(info) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Text("立即更新", color = Color.White, fontSize = 16.sp)
+                            }
+                        } else {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedButton(
+                                    onClick = { pendingUpdate = null },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) {
+                                    Text("以后再说", color = colors.textSecondary, fontSize = 15.sp)
+                                }
+                                Button(
+                                    onClick = { startUpdateDownload(info) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) {
+                                    Text("立即更新", color = Color.White, fontSize = 15.sp)
+                                }
+                            }
                         }
                     }
                 }
-            )
+            }
         }
 
         Scaffold(
