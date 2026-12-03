@@ -251,9 +251,7 @@ class MainActivity : ComponentActivity() {
                             LinearProgressIndicator(progress = updateProgress / 100f, modifier = Modifier.fillMaxWidth())
                         } else {
                             Text(
-                                (info.notes.ifBlank { "有新版本可用。" }) +
-                                    if (info.force) "\n\n这是一次重要更新，需要更新后才能继续使用。更新是覆盖安装，聊天记录和设置都会保留。"
-                                    else "\n\n更新是覆盖安装，聊天记录和设置都会保留。",
+                                info.notes.ifBlank { "有新版本可用。" },
                                 color = colors.textSecondary, fontSize = 14.sp
                             )
                         }
