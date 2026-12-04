@@ -13,8 +13,8 @@ android {
         applicationId = "com.roubao.autopilot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "1.4.17"
+        versionCode = 23
+        versionName = "1.4.18"
 
         vectorDrawables {
             useSupportLibrary = true
