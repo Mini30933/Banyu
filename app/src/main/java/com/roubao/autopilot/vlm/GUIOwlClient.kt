@@ -170,7 +170,7 @@ class GUIOwlClient(
 
                     lastException = Exception("Invalid response format: $responseBody")
                 } else {
-                    lastException = Exception("API error: ${response.code} - $responseBody")
+                    lastException = Exception(friendlyApiError(response.code, responseBody))
                 }
             } catch (e: Exception) {
                 println("[$TAG] 请求失败 (attempt $attempt): ${e.message}")

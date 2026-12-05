@@ -17,6 +17,24 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
+ * 把平台返回的原始错误转成用户能看懂的话。
+ * 认不出的错误保留原文（截断），方便排查。
+ */
+fun friendlyApiError(code: Int, body: String): String {
+    return when {
+        body.contains("client_not_allowed") || body.contains("仅支持编程客户端") || body.contains("聊天客户端暂不支持") ->
+            "该中转站仅支持编程客户端（如 Codex、Claude Code），不支持聊天客户端。请换一个支持通用 API 的中转站，或改用官方 API。（$code）"
+        code == 401 || body.contains("invalid_api_key") || body.contains("Incorrect API key") ->
+            "API Key 无效或未授权，请到设置里检查 Key 是否填对。（$code）"
+        code == 429 || body.contains("rate_limit") || body.contains("insufficient_quota") ->
+            "请求太频繁或额度已用完，请稍后再试。（$code）"
+        code == 404 && body.contains("model", ignoreCase = true) ->
+            "模型不存在或该平台不支持这个模型名，请到设置里换一个模型。（$code）"
+        else -> "API error: $code - ${body.take(500)}"
+    }
+}
+
+/**
  * VLM (Vision Language Model) API 客户端
  * 支持 OpenAI 兼容接口 (GPT-4V, Qwen-VL, Claude, etc.)
  */
@@ -262,7 +280,7 @@ class VLMClient(
                 if (response.isSuccessful) {
                     return@withContext Result.success(extractContent(responseBody))
                 } else {
-                    lastException = Exception("API error: ${response.code} - $responseBody")
+                    lastException = Exception(friendlyApiError(response.code, responseBody))
                 }
             } catch (e: UnknownHostException) {
                 // DNS 解析失败，重试
@@ -336,7 +354,7 @@ class VLMClient(
                 if (response.isSuccessful) {
                     return@withContext Result.success(extractContent(responseBody))
                 } else {
-                    lastException = Exception("API error: ${response.code} - $responseBody")
+                    lastException = Exception(friendlyApiError(response.code, responseBody))
                 }
             } catch (e: UnknownHostException) {
                 println("[VLMClient] DNS 解析失败，重试 $attempt/$MAX_RETRIES...")
@@ -410,7 +428,7 @@ class VLMClient(
                 if (response.isSuccessful) {
                     return@withContext Result.success(extractContent(responseBody))
                 } else {
-                    lastException = Exception("API error: ${response.code} - $responseBody")
+                    lastException = Exception(friendlyApiError(response.code, responseBody))
                 }
             } catch (e: Exception) {
                 lastException = e

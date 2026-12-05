@@ -162,7 +162,7 @@ For each function call, return the thinking process in <thinking> </thinking> ta
                         lastException = Exception("No response from model")
                     }
                 } else {
-                    lastException = Exception("API error: ${response.code} - $responseBody")
+                    lastException = Exception(friendlyApiError(response.code, responseBody))
                 }
             } catch (e: Exception) {
                 println("[MAIUIClient] Error on attempt $attempt: ${e.message}")
