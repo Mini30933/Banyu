@@ -37,7 +37,7 @@ class GUIOwlClient(
         private const val RETRY_DELAY_MS = 1000L
     }
 
-    private val client = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder().banyuIdentity()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)

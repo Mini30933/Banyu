@@ -17,6 +17,18 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
+ * 给所有 API 请求带上伴语自己的身份标识。
+ * 平台/中转站可以据此识别并加白伴语；不冒充任何其他客户端。
+ */
+fun OkHttpClient.Builder.banyuIdentity(): OkHttpClient.Builder = addInterceptor { chain ->
+    chain.proceed(
+        chain.request().newBuilder()
+            .header("User-Agent", "Banyu/1.4 (Android; +https://github.com/Mini30933/Banyu)")
+            .build()
+    )
+}
+
+/**
  * 把平台返回的原始错误转成用户能看懂的话。
  * 认不出的错误保留原文（截断），方便排查。
  */
@@ -46,7 +58,7 @@ class VLMClient(
     // 规范化 URL：自动添加 https:// 前缀，移除末尾斜杠
     private val baseUrl: String = normalizeUrl(baseUrl)
 
-    private val client = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder().banyuIdentity()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
@@ -79,7 +91,7 @@ class VLMClient(
                 return@withContext Result.failure(Exception("Base URL 不能为空"))
             }
 
-            val client = OkHttpClient.Builder()
+            val client = OkHttpClient.Builder().banyuIdentity()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .build()
@@ -136,7 +148,7 @@ class VLMClient(
         if (baseUrl.isBlank()) {
             return@withContext Result.failure(Exception("Base URL 不能为空"))
         }
-        val client = OkHttpClient.Builder()
+        val client = OkHttpClient.Builder().banyuIdentity()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
