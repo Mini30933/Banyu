@@ -1,5 +1,7 @@
 package com.roubao.autopilot.ui.screens
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.foundation.Image
@@ -143,12 +145,14 @@ fun AboutScreen(
 
         Spacer(modifier = Modifier.height(40.dp))
 
-        // 中部入口（仿微信关于页的三行）
+        // 中部入口（仿微信关于页的几行）
         AboutRow(title = "功能介绍", onClick = { showFeatures = true })
         AboutDivider()
         AboutRow(title = "意见反馈", onClick = { showFeedback = true })
         AboutDivider()
         AboutRow(title = "版本更新", onClick = { onCheckUpdate?.invoke() })
+        AboutDivider()
+        AboutRow(title = "分享伴语", onClick = { shareBanyu(context) })
 
         Spacer(modifier = Modifier.weight(1f))
 
@@ -283,6 +287,23 @@ fun AboutScreen(
             }
         )
     }
+}
+
+/**
+ * 调系统分享面板分享伴语。链接用稳定的仓库/发行版页（不写死版本号，
+ * 以后发新版不用改这里）；国内下载走 Gitee 发行版页，点进去就是最新版。
+ */
+private fun shareBanyu(context: Context) {
+    val text = "给你安利一个开源 AI 伙伴——伴语：你喜欢的角色住进手机，陪你聊天，" +
+        "还能替你操作手机办事；聊过的小事它都记得，DeepSeek 的记录也能整包搬家。\n" +
+        "安卓免费下载（国内直连）：https://gitee.com/mini30933/banyu/releases\n" +
+        "开源仓库：https://github.com/Mini30933/Banyu"
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "伴语 Banyu")
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(sendIntent, "分享伴语"))
 }
 
 @Composable
