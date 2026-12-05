@@ -503,26 +503,119 @@ fun AppSettings.contextSourceFor(model: String): String = when {
     else -> "默认值"
 }
 
-/** 常见模型上下文长度对照表（tokens），按模型名小写包含匹配，先匹配更具体的 */
+/**
+ * 常见模型上下文长度对照表（tokens），按模型名小写包含匹配，先匹配更具体的。
+ * 数值于 2026-12-05 逐项按各厂商官方文档/官方页面查证；官方只写 K/M 简写者按其记法换算。
+ * 查不到官方值的型号不收录（走接口读取或默认值）。
+ */
 fun builtinContextTokens(model: String): Int? {
     val m = model.lowercase()
     return when {
-        "deepseek" in m -> 128000
+        // DeepSeek（api-docs.deepseek.com 定价页：现行型号 1M；VL2 为开源权重 config）
+        "deepseek-vl2" in m -> 4096
+        "deepseek" in m -> 1048576
+        // OpenAI（developers.openai.com 模型页）
+        "gpt-5-chat" in m -> 128000
+        "gpt-5" in m -> 400000
+        "gpt-4.1" in m -> 1047576
         "gpt-4-32k" in m -> 32768
         "gpt-4o" in m -> 128000
         "gpt-4-turbo" in m -> 128000
         "gpt-4" in m -> 8192
         "gpt-3.5" in m -> 16385
+        "o1-preview" in m -> 128000
+        "o1" in m -> 200000
+        "o3" in m -> 200000
+        "o4-mini" in m -> 200000
+        // Anthropic（platform.claude.com：全系标准值 200K，1M beta 已退役）
         "claude" in m -> 200000
-        "gemini" in m -> 1000000
-        "glm-4v-flash" in m -> 16000
+        // Google Gemini（cloud.google.com 模型页）
+        "gemini-1.5-pro" in m -> 2000000
+        "gemini-1.5" in m -> 1000000
+        "gemini" in m -> 1048576
+        // 智谱 GLM（docs.bigmodel.cn 模型页/定价页，官方 K 记法）
+        "glm-4v-flash" in m -> 4000
+        "glm-4v" in m -> 16000
+        "glm-4.1v" in m -> 64000
+        "glm-4.6" in m -> 200000
         "glm" in m -> 128000
-        "qwen-long" in m -> 1000000
-        "qwen" in m -> 128000
-        "moonshot" in m -> 128000
-        "kimi" in m -> 128000
-        "doubao" in m -> 128000
-        "llama" in m -> 128000
+        // 通义 Qwen（help.aliyun.com 百炼文档）
+        "qwen-long" in m -> 10000000
+        "qwen3-max" in m -> 262144
+        "qwen-max" in m -> 32768
+        "qwen-plus" in m -> 1000000
+        "qwen-flash" in m -> 1000000
+        "qwen-turbo" in m -> 1000000
+        "qwen2.5-vl" in m -> 131072
+        "qwen-vl" in m -> 128000
+        "qwen2.5" in m -> 131072
+        "qwen" in m -> 131072
+        // Moonshot Kimi（platform.kimi.com / kimi.com 帮助页，官方公式为 ×1024）
+        "moonshot-v1-8k" in m -> 8192
+        "moonshot-v1-32k" in m -> 32768
+        "moonshot-v1-128k" in m -> 131072
+        "moonshot" in m -> 131072
+        "kimi-k2-0711" in m -> 131072
+        "kimi" in m -> 262144
+        // 豆包 Doubao（ai.volcengine.com 方舟模型列表，官方 k 记法）
+        "doubao-1-5-pro-32k-character" in m -> 32000
+        "doubao-1-5-pro" in m -> 128000
+        "doubao-1-5-lite" in m -> 32000
+        "doubao-1-5-vision" in m -> 32000
+        "doubao" in m -> 256000
+        // Meta Llama（github.com/meta-llama 官方模型卡）
+        "llama-4-scout" in m -> 10000000
+        "llama-4" in m -> 1000000
+        "llama" in m -> 131072
+        // xAI Grok（x.ai 发布页 / Oracle OCI 官方托管文档）
+        "grok-4-fast" in m -> 2000000
+        "grok-4" in m -> 256000
+        "grok" in m -> 131072
+        // Mistral（docs.mistral.ai known-limitations）
+        "mistral-medium-2508" in m -> 128000
+        "mistral-large" in m -> 256000
+        "mistral-medium" in m -> 256000
+        "mistral-small" in m -> 256000
+        "ministral" in m -> 256000
+        "codestral" in m -> 128000
+        "pixtral" in m -> 128000
+        "mistral" in m -> 128000
+        // 百度文心 ERNIE（cloud.baidu.com 千帆模型列表 / ai.baidu.com 模型表）
+        "ernie-5.5-flash" in m -> 1000000
+        "ernie-4.5-turbo-vl-32k" in m -> 32000
+        "ernie-4.5-turbo-32k" in m -> 32000
+        "ernie-x1.1" in m -> 64000
+        "ernie-x1" in m -> 32000
+        "ernie-4.0-turbo-8k" in m -> 8000
+        "ernie" in m -> 128000
+        // 腾讯混元（cloud.tencent.com TokenHub 列表；官方记 1024k / 256k）
+        "hy4" in m -> 1048576
+        "hy3" in m -> 256000
+        "hunyuan-turbos-vision" in m -> 32000
+        // MiniMax（minimax.io 发布页 / 官方 API 文档口径）
+        "minimax-m1" in m -> 1000000
+        "minimax-m3" in m -> 1000000
+        "minimax-text-01" in m -> 1000000
+        "minimax" in m -> 204800
+        // 阶跃 Step（platform.stepfun.com 模型列表）
+        "step-5" in m -> 1000000
+        "step-3.7" in m -> 256000
+        "step-3.5-flash" in m -> 256000
+        "step-1o-turbo-vision" in m -> 32000
+        "step-2-16k" in m -> 16000
+        "step-1v-32k" in m -> 32000
+        "step-1v-8k" in m -> 8000
+        "step-1-32k" in m -> 32000
+        "step-1-8k" in m -> 8000
+        // 零一万物 Yi（platform.lingyiwanwu.com 文档）
+        "yi-lightning" in m -> 16384
+        "yi-vision-v2" in m -> 16384
+        // 讯飞星火 Spark（xfyun.cn 文档：输入 content 累计上限口径）
+        "pro-128k" in m -> 131072
+        "max-32k" in m -> 32768
+        "4.0ultra" in m -> 32768
+        "generalv3" in m -> 8192
+        "spark" in m -> 8192
         else -> null
     }
 }
