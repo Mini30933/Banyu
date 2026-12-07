@@ -505,7 +505,9 @@ fun AppSettings.contextSourceFor(model: String): String = when {
 
 /**
  * 常见模型上下文长度对照表（tokens），按模型名小写包含匹配，先匹配更具体的。
- * 数值于 2026-12-05 逐项按各厂商官方文档/官方页面查证；官方只写 K/M 简写者按其记法换算。
+ * 数值于 2026-12-05 逐项按各厂商官方文档/官方页面查证，2026-12-08 复查补齐 11 月新旗舰
+ * （GPT-6、Claude 5 代、GLM-5、Qwen4/Qwen3.8、Kimi K3、豆包 Seed 2.1、Grok 4.6/4.7、Mistral Large 4、MiniMax-M4）；
+ * 官方只写 K/M 简写者按其记法换算。
  * 查不到官方值的型号不收录（走接口读取或默认值）。
  */
 fun builtinContextTokens(model: String): Int? {
@@ -514,7 +516,8 @@ fun builtinContextTokens(model: String): Int? {
         // DeepSeek（api-docs.deepseek.com 定价页：现行型号 1M；VL2 为开源权重 config）
         "deepseek-vl2" in m -> 4096
         "deepseek" in m -> 1048576
-        // OpenAI（developers.openai.com 模型页）
+        // OpenAI（developers.openai.com 模型页：GPT-6 家族 1,050,000）
+        "gpt-6" in m -> 1050000
         "gpt-5-chat" in m -> 128000
         "gpt-5" in m -> 400000
         "gpt-4.1" in m -> 1047576
@@ -527,19 +530,27 @@ fun builtinContextTokens(model: String): Int? {
         "o1" in m -> 200000
         "o3" in m -> 200000
         "o4-mini" in m -> 200000
-        // Anthropic（platform.claude.com：全系标准值 200K，1M beta 已退役）
+        // Anthropic（platform.claude.com 模型页：5 代全系 1M；4 代及更早 200K）
+        "claude-fable" in m -> 1000000
+        "claude-mythos" in m -> 1000000
+        "opus-5" in m -> 1000000
+        "sonnet-5" in m -> 1000000
+        "haiku-5" in m -> 1000000
         "claude" in m -> 200000
         // Google Gemini（cloud.google.com 模型页）
         "gemini-1.5-pro" in m -> 2000000
         "gemini-1.5" in m -> 1000000
         "gemini" in m -> 1048576
-        // 智谱 GLM（docs.bigmodel.cn 模型页/定价页，官方 K 记法）
+        // 智谱 GLM（Z.ai 模型文档：5 代 1,048,576；4.6 为 200K，官方 K 记法）
         "glm-4v-flash" in m -> 4000
         "glm-4v" in m -> 16000
         "glm-4.1v" in m -> 64000
+        "glm-5" in m -> 1048576
         "glm-4.6" in m -> 200000
         "glm" in m -> 128000
-        // 通义 Qwen（help.aliyun.com 百炼文档）
+        // 通义 Qwen（百炼模型页：Qwen4 / Qwen3.8 云端 1,000,000）
+        "qwen4" in m -> 1000000
+        "qwen3.8" in m -> 1000000
         "qwen-long" in m -> 10000000
         "qwen3-max" in m -> 262144
         "qwen-max" in m -> 32768
@@ -550,14 +561,21 @@ fun builtinContextTokens(model: String): Int? {
         "qwen-vl" in m -> 128000
         "qwen2.5" in m -> 131072
         "qwen" in m -> 131072
-        // Moonshot Kimi（platform.kimi.com / kimi.com 帮助页，官方公式为 ×1024）
+        // Moonshot Kimi（官方价格说明页：K3 系列 1,048,576、K2 系列 262,144）
         "moonshot-v1-8k" in m -> 8192
         "moonshot-v1-32k" in m -> 32768
         "moonshot-v1-128k" in m -> 131072
         "moonshot" in m -> 131072
+        "kimi-k3" in m -> 1048576
+        "kimi-k2.8" in m -> 1048576
         "kimi-k2-0711" in m -> 131072
         "kimi" in m -> 262144
-        // 豆包 Doubao（ai.volcengine.com 方舟模型列表，官方 k 记法）
+        // 豆包 Doubao（火山方舟模型列表：Seed 2.1 Pro 现行快照 1024K、旧快照 256K）
+        "doubao-seed-2-1-pro-260915" in m -> 1048576
+        "doubao-seed-2.1-pro" in m -> 1048576
+        "doubao-seed-2.1-lite" in m -> 1048576
+        "doubao-seed-evolving" in m -> 1048576
+        "doubao-seed-2-1-pro-260628" in m -> 256000
         "doubao-1-5-pro-32k-character" in m -> 32000
         "doubao-1-5-pro" in m -> 128000
         "doubao-1-5-lite" in m -> 32000
@@ -567,11 +585,14 @@ fun builtinContextTokens(model: String): Int? {
         "llama-4-scout" in m -> 10000000
         "llama-4" in m -> 1000000
         "llama" in m -> 131072
-        // xAI Grok（x.ai 发布页 / Oracle OCI 官方托管文档）
+        // xAI Grok（xAI API 文档：4.6/4.7 为 500,000）
+        "grok-4.7" in m -> 500000
+        "grok-4.6" in m -> 500000
         "grok-4-fast" in m -> 2000000
         "grok-4" in m -> 256000
         "grok" in m -> 131072
-        // Mistral（docs.mistral.ai known-limitations）
+        // Mistral（官方模型卡：Large 4 max_context_length=1048576，部分服务商路由上限更低）
+        "mistral-large-4" in m -> 1048576
         "mistral-medium-2508" in m -> 128000
         "mistral-large" in m -> 256000
         "mistral-medium" in m -> 256000
@@ -592,7 +613,8 @@ fun builtinContextTokens(model: String): Int? {
         "hy4" in m -> 1048576
         "hy3" in m -> 256000
         "hunyuan-turbos-vision" in m -> 32000
-        // MiniMax（minimax.io 发布页 / 官方 API 文档口径）
+        // MiniMax（minimax.io 发布页：M4 为 1M）
+        "minimax-m4" in m -> 1000000
         "minimax-m1" in m -> 1000000
         "minimax-m3" in m -> 1000000
         "minimax-text-01" in m -> 1000000
