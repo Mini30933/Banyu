@@ -541,11 +541,12 @@ fun builtinContextTokens(model: String): Int? {
         "gemini-1.5-pro" in m -> 2000000
         "gemini-1.5" in m -> 1000000
         "gemini" in m -> 1048576
-        // 智谱 GLM（Z.ai 模型文档：5 代 1,048,576；4.6 为 200K，官方 K 记法）
+        // 智谱 GLM（Z.ai 模型文档：5 代 1,048,576；4.7/4.6 为 200K，官方 K 记法；4.7 官方权重 config max_position_embeddings=202752）
         "glm-4v-flash" in m -> 4000
         "glm-4v" in m -> 16000
         "glm-4.1v" in m -> 64000
         "glm-5" in m -> 1048576
+        "glm-4.7" in m -> 200000
         "glm-4.6" in m -> 200000
         "glm" in m -> 128000
         // 通义 Qwen（百炼模型页：Qwen4 / Qwen3.8 云端 1,000,000）
@@ -616,6 +617,7 @@ fun builtinContextTokens(model: String): Int? {
         // MiniMax（minimax.io 发布页：M4 为 1M）
         "minimax-m4" in m -> 1000000
         "minimax-m1" in m -> 1000000
+        "minimax-m3.1" in m -> 1000000
         "minimax-m3" in m -> 1000000
         "minimax-text-01" in m -> 1000000
         "minimax" in m -> 204800
