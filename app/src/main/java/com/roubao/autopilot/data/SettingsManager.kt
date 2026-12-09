@@ -506,7 +506,8 @@ fun AppSettings.contextSourceFor(model: String): String = when {
 /**
  * 常见模型上下文长度对照表（tokens），按模型名小写包含匹配，先匹配更具体的。
  * 数值于 2026-12-05 逐项按各厂商官方文档/官方页面查证，2026-12-08 复查补齐 11 月新旗舰
- * （GPT-6、Claude 5 代、GLM-5、Qwen4/Qwen3.8、Kimi K3、豆包 Seed 2.1、Grok 4.6/4.7、Mistral Large 4、MiniMax-M4）；
+ * （GPT-6、Claude 5 代、GLM-5、Qwen4/Qwen3.8、Kimi K3、豆包 Seed 2.1、Grok 4.6/4.7、Mistral Large 4、MiniMax-M4），
+ * 2026-12-09 补漏三家此前未收录的百万上下文模型（小米 MiMo-V2.6、蚂蚁 Ling-3.2-flash、Amazon Ergo）；
  * 官方只写 K/M 简写者按其记法换算。
  * 查不到官方值的型号不收录（走接口读取或默认值）。
  */
@@ -549,6 +550,13 @@ fun builtinContextTokens(model: String): Int? {
         "glm-4.7" in m -> 200000
         "glm-4.6" in m -> 200000
         "glm" in m -> 128000
+        // 小米 MiMo（官方模型卡/config：V2.6 Pro/Flash 为 1,048,576；Distill-Qwen-9B 不在 API，不收录）
+        "mimo-v2.6-pro" in m -> 1048576
+        "mimo-v2.6-flash" in m -> 1048576
+        // 蚂蚁 inclusionAI Ling（官方模型卡：Ling-3.2-flash 1M 窗口，官方配方 context-length=1048576；部分服务商路由上限更低，接口读取优先可覆盖）
+        "ling-3.2-flash" in m -> 1048576
+        // Amazon Ergo（Amazon FMR 官方模型卡：1,048,576）
+        "ergo" in m -> 1048576
         // 通义 Qwen（百炼模型页：Qwen4 / Qwen3.8 云端 1,000,000）
         "qwen4" in m -> 1000000
         "qwen3.8" in m -> 1000000
