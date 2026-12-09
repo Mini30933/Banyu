@@ -507,7 +507,8 @@ fun AppSettings.contextSourceFor(model: String): String = when {
  * 常见模型上下文长度对照表（tokens），按模型名小写包含匹配，先匹配更具体的。
  * 数值于 2026-12-05 逐项按各厂商官方文档/官方页面查证，2026-12-08 复查补齐 11 月新旗舰
  * （GPT-6、Claude 5 代、GLM-5、Qwen4/Qwen3.8、Kimi K3、豆包 Seed 2.1、Grok 4.6/4.7、Mistral Large 4、MiniMax-M4），
- * 2026-12-09 补漏三家此前未收录的百万上下文模型（小米 MiMo-V2.6、蚂蚁 Ling-3.2-flash、Amazon Ergo）；
+ * 2026-12-09 补漏三家此前未收录的百万上下文模型（小米 MiMo-V2.6、蚂蚁 Ling-3.2-flash、Amazon Ergo），
+ * 2026-12-10 补 Meta Muse 家族（Wonder/Spark/Ember 全系 1,048,576，Ember 1.1 于 12-08 发布；Spark 须先于讯飞 spark 规则匹配）；
  * 官方只写 K/M 简写者按其记法换算。
  * 查不到官方值的型号不收录（走接口读取或默认值）。
  */
@@ -642,6 +643,10 @@ fun builtinContextTokens(model: String): Int? {
         // 零一万物 Yi（platform.lingyiwanwu.com 文档）
         "yi-lightning" in m -> 16384
         "yi-vision-v2" in m -> 16384
+        // Meta Muse 家族（dev.meta.ai 官方模型页：Wonder/Spark/Ember 全系 1,048,576；须排在讯飞 spark 规则之前，防 muse-spark 被误伤）
+        "muse-wonder" in m -> 1048576
+        "muse-spark" in m -> 1048576
+        "muse-ember" in m -> 1048576
         // 讯飞星火 Spark（xfyun.cn 文档：输入 content 累计上限口径）
         "pro-128k" in m -> 131072
         "max-32k" in m -> 32768
