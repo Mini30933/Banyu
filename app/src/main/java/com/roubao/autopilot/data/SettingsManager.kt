@@ -510,6 +510,7 @@ fun AppSettings.contextSourceFor(model: String): String = when {
  * 2026-12-09 补漏三家此前未收录的百万上下文模型（小米 MiMo-V2.6、蚂蚁 Ling-3.2-flash、Amazon Ergo），
  * 2026-12-10 补 Meta Muse 家族（Wonder/Spark/Ember 全系 1,048,576，Ember 1.1 于 12-08 发布；Spark 须先于讯飞 spark 规则匹配），
  * 2026-12-11 补中国电信星辰 Xing4.1（官方原生 1M，11-23 开源、基线漏收）与微软 MAI Code（官方模型卡 1,050,000）；
+ * 同日晚间做厂商前缀审计：Kimi 规则须先于 moonshot 兜底（moonshotai/kimi-k3 此前被低估约 8 倍），豆包旧快照补点号写法；
  * 官方只写 K/M 简写者按其记法换算。
  * 查不到官方值的型号不收录（走接口读取或默认值）。
  */
@@ -576,13 +577,15 @@ fun builtinContextTokens(model: String): Int? {
         "moonshot-v1-8k" in m -> 8192
         "moonshot-v1-32k" in m -> 32768
         "moonshot-v1-128k" in m -> 131072
-        "moonshot" in m -> 131072
+        // Kimi 须先于 moonshot 兜底匹配：moonshotai/kimi-k3 等带厂商前缀的 ID 会先命中 moonshot 而被低估约 8 倍（2026-12-11 前缀审计发现）
         "kimi-k3" in m -> 1048576
         "kimi-k2.8" in m -> 1048576
         "kimi-k2-0711" in m -> 131072
         "kimi" in m -> 262144
+        "moonshot" in m -> 131072
         // 豆包 Doubao（火山方舟模型列表：Seed 2.1 Pro 现行快照 1024K、旧快照 256K）
         "doubao-seed-2-1-pro-260915" in m -> 1048576
+        "doubao-seed-2.1-pro-260628" in m -> 256000
         "doubao-seed-2.1-pro" in m -> 1048576
         "doubao-seed-2.1-lite" in m -> 1048576
         "doubao-seed-evolving" in m -> 1048576
