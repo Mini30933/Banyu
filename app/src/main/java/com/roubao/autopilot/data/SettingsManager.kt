@@ -508,7 +508,8 @@ fun AppSettings.contextSourceFor(model: String): String = when {
  * 数值于 2026-12-05 逐项按各厂商官方文档/官方页面查证，2026-12-08 复查补齐 11 月新旗舰
  * （GPT-6、Claude 5 代、GLM-5、Qwen4/Qwen3.8、Kimi K3、豆包 Seed 2.1、Grok 4.6/4.7、Mistral Large 4、MiniMax-M4），
  * 2026-12-09 补漏三家此前未收录的百万上下文模型（小米 MiMo-V2.6、蚂蚁 Ling-3.2-flash、Amazon Ergo），
- * 2026-12-10 补 Meta Muse 家族（Wonder/Spark/Ember 全系 1,048,576，Ember 1.1 于 12-08 发布；Spark 须先于讯飞 spark 规则匹配）；
+ * 2026-12-10 补 Meta Muse 家族（Wonder/Spark/Ember 全系 1,048,576，Ember 1.1 于 12-08 发布；Spark 须先于讯飞 spark 规则匹配），
+ * 2026-12-11 补中国电信星辰 Xing4.1（官方原生 1M，11-23 开源、基线漏收）与微软 MAI Code（官方模型卡 1,050,000）；
  * 官方只写 K/M 简写者按其记法换算。
  * 查不到官方值的型号不收录（走接口读取或默认值）。
  */
@@ -653,6 +654,10 @@ fun builtinContextTokens(model: String): Int? {
         "4.0ultra" in m -> 32768
         "generalv3" in m -> 8192
         "spark" in m -> 8192
+        // 中国电信星辰 Xing（官方仓库 XingChen-AGI/Xing4.1-Preview README：原生 1M 上下文；TeleAI 开放平台 OpenAI 兼容 API，模型名 Xing4.1-Preview）
+        "xing4.1" in m -> 1000000
+        // Microsoft MAI Code（官方模型卡 2026-11-17：1,050,000，输入上限 922,000；现于 Copilot，OpenRouter 等已宣布跟进）
+        "mai-code" in m -> 1050000
         else -> null
     }
 }
