@@ -73,7 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roubao.autopilot.data.AppSettings
-import com.roubao.autopilot.data.BingSearch
+import com.roubao.autopilot.data.WebSearch
 import com.roubao.autopilot.data.ChatExporter
 import com.roubao.autopilot.data.ExportFormat
 import com.roubao.autopilot.data.SearchRegion
@@ -122,10 +122,10 @@ private const val CONTROL_ADDENDUM = "你还可以替用户操控这部手机（
 "@@CONTROL@@ 后面紧跟一条具体明确的操作指令，例如「@@CONTROL@@ 打开微信，给妈妈发一条消息说今晚回家吃饭」。" +
 "不需要操控时绝不要输出这个标记，也不要向用户解释或提及这个标记。"
 
-private const val SEARCH_ADDENDUM = "你可以使用 web_search 工具联网搜索（必应）。" +
+private const val SEARCH_ADDENDUM = "你可以使用 web_search 工具联网搜索（多引擎自动兜底）。" +
 "当用户的问题涉及最新信息、实时数据、近期事件，或你不确定事实是否过时时，先调用 web_search 搜索再回答；" +
 "日常闲聊、角色扮演、情感交流不需要搜索，直接回复。搜索后请基于结果回答，不要编造来源；引用某条结果时在句末标注其编号，如 [1]、[3]。" +
-"搜索默认走国际版必应（region=intl）；只有查国内内容（国内新闻、中文站点、本地信息）且中国版更合适时才指定 region=cn 走中国版。"
+"查国内内容（国内新闻、中文站点、本地信息）时指定 region=cn，查国际内容指定 region=intl。"
 
 private const val DEFAULT_PERSONA = "你是一个亲切自然的聊天伙伴，正在和用户进行角色扮演对话。" +
 "保持角色一致，回复自然口语化，不要说自己是 AI，也不要提及系统提示。"
@@ -567,7 +567,7 @@ fun webSearchToolJson(): JSONArray = JSONArray().put(JSONObject().apply {
 put("type", "function")
 put("function", JSONObject().apply {
 put("name", "web_search")
-put("description", "联网搜索最新信息（必应）。涉及实时数据、近期事件、最新资讯或不确定的事实时调用；闲聊不需要。默认国际版必应，查国内内容时 region 填 cn。")
+put("description", "联网搜索最新信息（多引擎：百度/必应/360/搜狗等自动兜底）。涉及实时数据、近期事件、最新资讯或不确定的事实时调用；闲聊不需要。查国内内容 region 填 cn，查国际内容填 intl。")
 put("parameters", JSONObject().apply {
 put("type", "object")
 put("properties", JSONObject().apply {
@@ -578,7 +578,7 @@ put("description", "搜索关键词")
 put("region", JSONObject().apply {
 put("type", "string")
 put("enum", JSONArray().put("cn").put("intl"))
-put("description", "搜索区域：intl=国际版必应（默认），cn=中国版必应（仅查国内内容时用）")
+put("description", "搜索区域偏好：cn=国内内容优先国内引擎，intl=国际内容（默认）")
 })
 })
 put("required", JSONArray().put("query"))
@@ -589,11 +589,9 @@ put("required", JSONArray().put("query"))
 fun searchResultsText(
 query: String,
 results: List<SearchResult>,
-regionLabel: String = "国际版必应",
-usedFallback: Boolean = false
+engineLabel: String = "多引擎"
 ): String = buildString {
-append("联网搜索「").append(query).append("」的结果如下（实际使用：").append(regionLabel)
-if (usedFallback) append("，主通道失败后自动兜底")
+append("联网搜索「").append(query).append("」的结果如下（来源引擎：").append(engineLabel)
 append("），请基于这些结果回答用户，不要编造；引用某条结果时在句末标注其编号，如 [1]、[3]：\n")
 results.forEachIndexed { i, r ->
 append("\n[").append(i + 1).append("] ").append(r.title)
@@ -637,7 +635,7 @@ return result
 
 /**
 * 不支持工具调用时的兜底：先让模型判断要不要搜（输出 JSON），
-* 要搜就查必应、把结果注入上下文，再流式生成正式回复。
+* 要搜就多引擎联网搜索、把结果注入上下文，再流式生成正式回复。
 */
 suspend fun replyWithJudgedSearch(
 client: VLMClient
@@ -646,7 +644,7 @@ val lastUser = messages.lastOrNull { it.role == "user" }?.content ?: ""
 val judgePrompt = "判断下面这条用户消息是否需要联网搜索最新信息才能准确回答。" +
 "涉及实时数据、近期事件、最新资讯、价格天气等时效信息，或你不确定的事实 → 需要；" +
 "闲聊、角色扮演、情感交流、常识 → 不需要。" +
-"搜索默认国际版必应；只有查国内内容（国内新闻、中文站点）时 region 才填 cn，否则填 intl。" +
+"查国内内容（国内新闻、中文站点）时 region 填 cn，查国际内容填 intl。" +
 "只输出一行 JSON，不要解释：{\"search\": true 或 false, \"query\": \"搜索关键词（不需要时留空）\", \"region\": \"cn 或 intl\"}\n\n用户消息：$lastUser"
 val judge = client.chatCompletion(
 JSONArray().put(JSONObject().apply {
@@ -673,9 +671,9 @@ judgeRegion = SearchRegion.fromName(obj.optString("region"))
 if (query.isNullOrBlank()) {
 return streamOnce(client, buildMessagesJson(), null) to emptyList()
 }
-searchingNote = "正在用${judgeRegion.label}搜索「$query」…"
+searchingNote = "正在联网搜索「$query」…"
 val outcome = try {
-BingSearch.search(query, judgeRegion)
+WebSearch.search(query, judgeRegion)
 } catch (e: Exception) {
 searchingNote = null
 messages = messages + ChatMessage("system", "（${e.message}，先按已有知识回答）")
@@ -688,14 +686,10 @@ put("content", "刚才联网搜索失败，原因：${e.message}。请如实告�
 return streamOnce(client, failCtx, null) to emptyList()
 }
 searchingNote = null
-if (outcome.usedFallback) {
-messages = messages + ChatMessage("system", "（${judgeRegion.label}没搜到，已自动用${outcome.regionUsed.label}兜底）")
-persist()
-}
 val withResults = buildMessagesJson()
 withResults.put(JSONObject().apply {
 put("role", "system")
-put("content", searchResultsText(query, outcome.results, outcome.regionUsed.label, outcome.usedFallback))
+put("content", searchResultsText(query, outcome.results, outcome.engineLabel))
 })
 val sources = outcome.results.map { "${it.title}|${it.url}" }
 streamingSources = sources
@@ -723,22 +717,18 @@ return first to emptyList()
 }
 val call = outcome.toolCalls.firstOrNull { it.name == "web_search" }
 ?: return first to emptyList()
-// 模型决定搜索：执行必应搜索，把结果以 tool 消息回喂，再流式生成正式回复
+// 模型决定搜索：执行多引擎联网搜索，把结果以 tool 消息回喂，再流式生成正式回复
 val callArgs = try { JSONObject(call.arguments) } catch (e: Exception) { JSONObject() }
 val query = callArgs.optString("query")
 .ifBlank { messages.lastOrNull { it.role == "user" }?.content ?: "" }
 val region = SearchRegion.fromName(callArgs.optString("region"))
-searchingNote = "正在用${region.label}搜索「$query」…"
+searchingNote = "正在联网搜索「$query」…"
 var sources = emptyList<String>()
 val toolContent = try {
-val outcome = BingSearch.search(query, region)
+val outcome = WebSearch.search(query, region)
 sources = outcome.results.map { "${it.title}|${it.url}" }
 streamingSources = sources
-if (outcome.usedFallback) {
-messages = messages + ChatMessage("system", "（${region.label}没搜到，已自动用${outcome.regionUsed.label}兜底）")
-persist()
-}
-searchResultsText(query, outcome.results, outcome.regionUsed.label, outcome.usedFallback)
+searchResultsText(query, outcome.results, outcome.engineLabel)
 } catch (e: Exception) {
 messages = messages + ChatMessage("system", "（${e.message}，先按已有知识回答）")
 persist()
@@ -897,7 +887,7 @@ return
 }
 stopRequested = true
 activeClient?.cancelStream()
-BingSearch.cancelActive()
+WebSearch.cancelActive()
 sendJob?.cancel()
 }
 
@@ -1213,7 +1203,7 @@ decorationBox = { innerTextField ->
 Box {
 if (inputText.isEmpty()) {
 Text(
-text = "发消息或按住说话",
+text = "发消息",
 color = colors.textHint,
 fontSize = 15.sp
 )
@@ -1386,11 +1376,15 @@ Spacer(modifier = Modifier.weight(1f))
 }
 
 // 右侧：+ 圆形描边按钮、发送/停止按钮（仿 DeepSeek 右下角；思考展开时也保留，停止随时可达）
-Row(verticalAlignment = Alignment.CenterVertically) {
+// 固定总宽不被左侧胶囊/思考展开区压缩（真机曾把停止按钮挤成窄条）
+Row(
+verticalAlignment = Alignment.CenterVertically,
+modifier = Modifier.requiredWidth(96.dp)
+) {
 Spacer(modifier = Modifier.width(8.dp))
 Box(
 modifier = Modifier
-.size(40.dp)
+.requiredSize(40.dp)
 .clip(CircleShape)
 .border(
 1.dp,
@@ -1422,7 +1416,7 @@ label = "sendStopSwitch"
 if (sending) {
 Box(
 modifier = Modifier
-.size(40.dp)
+.requiredSize(40.dp)
 .clip(CircleShape)
 .background(colors.primary)
 .iosClickable(CircleShape) { stopGeneration() },
@@ -1438,7 +1432,7 @@ modifier = Modifier
 } else {
 Box(
 modifier = Modifier
-.size(40.dp)
+.requiredSize(40.dp)
 .clip(CircleShape)
 .background(if (canSend) colors.primary else colors.backgroundCard)
 .then(
