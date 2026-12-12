@@ -54,7 +54,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +75,7 @@ import com.roubao.autopilot.data.ChatSession
 import com.roubao.autopilot.data.contextTokensFor
 import com.roubao.autopilot.ui.BanyuMotion
 import com.roubao.autopilot.ui.ThinkingSlider
+import com.roubao.autopilot.ui.thinkingLevelColor
 import com.roubao.autopilot.ui.iosClickable
 import com.roubao.autopilot.ui.LaunchTargets
 import com.roubao.autopilot.ui.enterOnce
@@ -1160,7 +1164,13 @@ modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 Text(
-text = "思考 · $levelLabel",
+text = buildAnnotatedString {
+// 「思考 · 」保持原色，只有档位英文名用档位色（Max 紫、High 紫、Medium/Low 蓝、Off 灰）
+append("思考 · ")
+withStyle(SpanStyle(color = thinkingLevelColor(ThinkingLevel.fromIndex(settings.thinkingLevel)))) {
+append(levelLabel)
+}
+},
 fontSize = 13.sp,
 color = colors.textSecondary
 )

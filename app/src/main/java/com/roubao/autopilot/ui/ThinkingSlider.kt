@@ -65,6 +65,9 @@ private fun effortColorAt(position: Float): Color {
     return lerp(EffortColors[lower], EffortColors[lower + 1], fraction)
 }
 
+/** 档位固定色（输入框小按钮的档位名染色用，与滑块档位色一致） */
+fun thinkingLevelColor(level: ThinkingLevel): Color = EffortColors[level.ordinal]
+
 /** 星尘粒子数由位置连续驱动：低档几乎没有，High 约 11 颗，Max 约 22 颗 */
 private fun particleCountAt(position: Float): Float = when {
     position <= 2f -> position * 1.5f               // Off 0 → Medium 3
@@ -158,7 +161,6 @@ fun ThinkingSlider(
     }
 
     val previewIndex = position.value.roundToInt().coerceIn(0, maxIndex)
-    val currentColor = effortColorAt(position.value)
 
     Column(modifier = modifier) {
         // 当前档位名：滑块上方居中，颜色跟随档位（Max 紫色，与参考图一致）
@@ -362,16 +364,10 @@ fun ThinkingSlider(
                     }
                 }
 
-                // 旋钮：干净的纯白圆形钮，无阴影、无描边、无光晕
+                // 旋钮：干净的纯白圆形钮，无阴影、无描边、无光晕、中心不带小点
                 drawCircle(
                     color = Color.White,
                     radius = thumbR,
-                    center = Offset(thumbCenterX, centerY)
-                )
-                // 旋钮中心档位色小点，呼应当前颜色（所有档位一致）
-                drawCircle(
-                    color = currentColor,
-                    radius = 3.dp.toPx(),
                     center = Offset(thumbCenterX, centerY)
                 )
             }
