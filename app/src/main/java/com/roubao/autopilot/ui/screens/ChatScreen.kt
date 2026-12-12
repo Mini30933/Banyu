@@ -3,6 +3,7 @@ package com.roubao.autopilot.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.tween
@@ -11,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -50,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -112,7 +116,7 @@ private const val CONTROL_ADDENDUM = "你还可以替用户操控这部手机（
 
 private const val SEARCH_ADDENDUM = "你可以使用 web_search 工具联网搜索（必应）。" +
 "当用户的问题涉及最新信息、实时数据、近期事件，或你不确定事实是否过时时，先调用 web_search 搜索再回答；" +
-"日常闲聊、角色扮演、情感交流不需要搜索，直接回复。搜索后请基于结果回答，不要编造来源。"
+"日常闲聊、角色扮演、情感交流不需要搜索，直接回复。搜索后请基于结果回答，不要编造来源；引用某条结果时在句末标注其编号，如 [1]、[3]。"
 
 private const val DEFAULT_PERSONA = "你是一个亲切自然的聊天伙伴，正在和用户进行角色扮演对话。" +
 "保持角色一致，回复自然口语化，不要说自己是 AI，也不要提及系统提示。"
@@ -185,6 +189,7 @@ var showThinkingPanel by remember { mutableStateOf(false)}
 var streamingContent by remember { mutableStateOf("")}
 var streamingReasoning by remember { mutableStateOf("")}
 var searchingNote by remember { mutableStateOf<String?>(null)}
+var streamingSources by remember { mutableStateOf<List<String>>(emptyList()) }
 var pendingImage by remember { mutableStateOf<String?>(null)}
 val listState = rememberLazyListState()
 val scope = rememberCoroutineScope()
@@ -563,7 +568,7 @@ put("required", JSONArray().put("query"))
 })
 
 fun searchResultsText(query: String, results: List<SearchResult>): String = buildString {
-append("联网搜索「").append(query).append("」的结果如下，请基于这些结果回答用户，并自然地提及信息来源，不要编造：\n")
+append("联网搜索「").append(query).append("」的结果如下，请基于这些结果回答用户，不要编造；引用某条结果时在句末标注其编号，如 [1]、[3]：\n")
 results.forEachIndexed { i, r ->
 append("\n[").append(i + 1).append("] ").append(r.title)
 append("\n").append(r.snippet)
@@ -652,6 +657,7 @@ put("role", "system")
 put("content", searchResultsText(query, results))
 })
 val sources = results.map { "${it.title}|${it.url}" }
+streamingSources = sources
 return streamOnce(client, withResults, null) to sources
 }
 
@@ -687,6 +693,7 @@ var sources = emptyList<String>()
 val toolContent = try {
 val results = BingSearch.search(query)
 sources = results.map { "${it.title}|${it.url}" }
+streamingSources = sources
 searchResultsText(query, results)
 } catch (e: Exception) {
 "联网搜索失败（${e.message}）。请直接基于已有知识回答，并自然地说明没能查到最新信息。"
@@ -719,6 +726,7 @@ suspend fun requestReply(client: VLMClient, allowControl: Boolean) {
 streamingContent = ""
 streamingReasoning = ""
 searchingNote = null
+streamingSources = emptyList()
 val (result, sources) = generateReply(client)
 result.onSuccess { outcome ->
 var text = outcome.content.trim()
@@ -731,6 +739,7 @@ text = text.substring(0, idx).trim()
 }
 streamingContent = ""
 streamingReasoning = ""
+streamingSources = emptyList()
 if (text.isNotBlank()) {
 messages = messages + ChatMessage(
 "assistant", text,
@@ -764,6 +773,7 @@ isSending = false
 streamingContent = ""
 streamingReasoning = ""
 searchingNote = null
+streamingSources = emptyList()
 messages = messages + ChatMessage("system", "（回复失败：${e.message}）")
 persist()
 }
@@ -955,6 +965,7 @@ StreamingBubble(
 content = streamingContent,
 reasoning = streamingReasoning,
 searchingNote = searchingNote,
+sources = streamingSources,
 showThinking = settings.showThinking
 )
 }
@@ -1861,25 +1872,69 @@ modifier = Modifier.padding(top = 6.dp)
 }
 }
 
-/** 联网搜索来源列表（点开浏览器） */
+/** 来源条目解析：存储格式 "标题|链接" */
+private fun parseSource(source: String): Pair<String, String?> {
+val parts = source.split("|", limit = 2)
+return (parts.getOrNull(0) ?: source) to parts.getOrNull(1)
+}
+
+private fun domainOf(url: String?): String =
+try {
+Uri.parse(url).host ?: (url ?: "")
+} catch (e: Exception) {
+url ?: ""
+}
+
+/**
+ * DeepSeek 式搜索呈现：回答上方一行「搜索到 N 个网页 >」，
+ * 点开展开来源列表（序号/标题/域名，点击打开浏览器），再点收起。
+ */
 @Composable
-private fun SourcesBlock(sources: List<String>) {
+private fun SearchSourcesHeader(sources: List<String>) {
 val colors = BaoziTheme.colors
 val context = LocalContext.current
-Column(modifier = Modifier.padding(top = 6.dp)) {
-Text(text = "来源", fontSize = 12.sp, color = colors.textHint)
-sources.forEach { source ->
-val parts = source.split("|", limit = 2)
-val title = parts.getOrNull(0) ?: source
-val url = parts.getOrNull(1)
+var expanded by remember(sources) { mutableStateOf(false) }
+val chevronRotation by animateFloatAsState(
+targetValue = if (expanded) 90f else 0f,
+animationSpec = tween(220, easing = BanyuMotion.EaseOut),
+label = "searchChevron"
+)
+Column(modifier = Modifier.fillMaxWidth()) {
+Row(
+verticalAlignment = Alignment.CenterVertically,
+modifier = Modifier
+.clip(RoundedCornerShape(8.dp))
+.clickable { expanded = !expanded }
+.padding(vertical = 4.dp, horizontal = 2.dp)
+) {
 Text(
-text = "· $title",
-fontSize = 12.sp,
-color = colors.primaryLight,
-maxLines = 1,
-overflow = TextOverflow.Ellipsis,
+text = "搜索到 ${sources.size} 个网页",
+fontSize = 14.sp,
+color = colors.textSecondary
+)
+Spacer(modifier = Modifier.width(2.dp))
+Icon(
+imageVector = Icons.Default.KeyboardArrowRight,
+contentDescription = if (expanded) "收起搜索来源" else "展开搜索来源",
+tint = colors.textSecondary,
+modifier = Modifier
+.size(18.dp)
+.graphicsLayer { rotationZ = chevronRotation }
+)
+}
+AnimatedVisibility(
+visible = expanded,
+enter = expandVertically(BanyuMotion.SizeSpring) + fadeIn(tween(180, easing = BanyuMotion.EaseOut)),
+exit = shrinkVertically(BanyuMotion.SizeSpring) + fadeOut(tween(140))
+) {
+Column(modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)) {
+sources.forEachIndexed { index, source ->
+val (title, url) = parseSource(source)
+Row(
+verticalAlignment = Alignment.Top,
 modifier = Modifier
 .fillMaxWidth()
+.clip(RoundedCornerShape(8.dp))
 .clickable(enabled = url != null) {
 try {
 context.startActivity(
@@ -1888,9 +1943,115 @@ android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
 } catch (e: Exception) {
 }
 }
-.padding(vertical = 2.dp)
+.padding(vertical = 5.dp, horizontal = 2.dp)
+) {
+Text(
+text = "${index + 1}",
+fontSize = 12.sp,
+color = colors.textHint,
+modifier = Modifier.width(22.dp).padding(top = 1.dp)
+)
+Column(modifier = Modifier.weight(1f)) {
+Text(
+text = title,
+fontSize = 13.sp,
+color = colors.textPrimary,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis
+)
+if (!url.isNullOrBlank()) {
+Text(
+text = domainOf(url),
+fontSize = 11.sp,
+color = colors.textHint,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis
 )
 }
+}
+}
+}
+}
+}
+}
+}
+
+/** 回答末尾引用角标小方块（DeepSeek 式）：优先列模型实际标注的 [n]，没有标记则列全部来源 */
+@Composable
+private fun CitationChips(content: String, sources: List<String>) {
+val colors = BaoziTheme.colors
+val context = LocalContext.current
+val cited = remember(content, sources) {
+val found = Regex("\\[(\\d+)\\]").findAll(content)
+.mapNotNull { it.groupValues[1].toIntOrNull() }
+.filter { it in 1..sources.size }
+.distinct()
+.toList()
+if (found.isNotEmpty()) found else sources.indices.map { it + 1 }
+}
+if (cited.isEmpty()) return
+Column(
+verticalArrangement = Arrangement.spacedBy(4.dp),
+modifier = Modifier.padding(top = 6.dp)
+) {
+cited.chunked(10).forEach { rowIndices ->
+Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+rowIndices.forEach { n ->
+val url = parseSource(sources[n - 1]).second
+Surface(
+shape = RoundedCornerShape(6.dp),
+color = colors.backgroundCard,
+border = BorderStroke(0.5.dp, colors.surfaceVariant),
+modifier = Modifier.clickable(enabled = url != null) {
+try {
+context.startActivity(
+android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+)
+} catch (e: Exception) {
+}
+}
+) {
+Text(
+text = "$n",
+fontSize = 11.sp,
+color = colors.textSecondary,
+modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+)
+}
+}
+}
+}
+}
+}
+
+/** 正文里的 [n] 引用标记渲染成角标样式（小字 + 底色）；无来源时原样返回 */
+private fun citedAnnotatedText(
+content: String,
+sourceCount: Int,
+chipBackground: Color,
+chipForeground: Color
+): androidx.compose.ui.text.AnnotatedString {
+if (sourceCount == 0) return buildAnnotatedString { append(content) }
+val regex = Regex("\\[(\\d+)\\]")
+if (!regex.containsMatchIn(content)) return buildAnnotatedString { append(content) }
+return buildAnnotatedString {
+var last = 0
+for (match in regex.findAll(content)) {
+val n = match.groupValues[1].toIntOrNull()
+if (n == null || n !in 1..sourceCount) continue
+append(content.substring(last, match.range.first))
+withStyle(
+SpanStyle(
+background = chipBackground,
+color = chipForeground,
+fontSize = 11.sp
+)
+) {
+append(" $n ")
+}
+last = match.range.last + 1
+}
+append(content.substring(last))
 }
 }
 
@@ -1900,17 +2061,25 @@ private fun StreamingBubble(
 content: String,
 reasoning: String,
 searchingNote: String?,
+sources: List<String> = emptyList(),
 showThinking: Boolean
 ) {
 val colors = BaoziTheme.colors
-Column(modifier = Modifier.fillMaxWidth()) {
+Column(
+modifier = Modifier
+.fillMaxWidth()
+.animateContentSize(BanyuMotion.SizeSpring)
+) {
 if (searchingNote != null) {
 Text(
-text = searchingNote,
-fontSize = 13.sp,
-color = colors.primaryLight,
+text = "正在搜索…",
+fontSize = 14.sp,
+color = colors.textSecondary,
 modifier = Modifier.padding(vertical = 4.dp)
 )
+} else if (sources.isNotEmpty()) {
+SearchSourcesHeader(sources)
+Spacer(modifier = Modifier.height(4.dp))
 }
 if (showThinking && reasoning.isNotBlank()) {
 ReasoningBlock(reasoning = reasoning, initiallyExpanded = true)
@@ -1918,14 +2087,17 @@ Spacer(modifier = Modifier.height(6.dp))
 }
 if (content.isNotBlank()) {
 Text(
-text = content,
+text = citedAnnotatedText(content, sources.size, colors.backgroundCard, colors.textSecondary),
 fontSize = 15.sp,
 color = colors.textPrimary,
 modifier = Modifier
 .widthIn(max = 340.dp)
 .padding(vertical = 2.dp)
 )
-} else if (searchingNote == null) {
+if (sources.isNotEmpty()) {
+CitationChips(content, sources)
+}
+} else if (searchingNote == null && sources.isEmpty()) {
 Text(
 text = "正在输入…",
 fontSize = 14.sp,
@@ -1982,14 +2154,18 @@ modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
 }
 }
 "assistant" -> {
-// 助手消息：无气泡纯文本（DeepSeek 式）；思考过程按开关展示，来源附在下方
+// 助手消息：无气泡纯文本（DeepSeek 式）；搜索来源在回答上方一行、引用角标在末尾，思考过程按开关展示
 Column(modifier = Modifier.fillMaxWidth()) {
+if (msg.sources.isNotEmpty()) {
+SearchSourcesHeader(msg.sources)
+Spacer(modifier = Modifier.height(4.dp))
+}
 if (showThinking && !msg.reasoning.isNullOrBlank()) {
 ReasoningBlock(reasoning = msg.reasoning, initiallyExpanded = false)
 Spacer(modifier = Modifier.height(6.dp))
 }
 Text(
-text = msg.content,
+text = citedAnnotatedText(msg.content, msg.sources.size, colors.backgroundCard, colors.textSecondary),
 fontSize = 15.sp,
 color = colors.textPrimary,
 modifier = Modifier
@@ -1997,7 +2173,7 @@ modifier = Modifier
 .padding(vertical = 2.dp)
 )
 if (msg.sources.isNotEmpty()) {
-SourcesBlock(msg.sources)
+CitationChips(msg.content, msg.sources)
 }
 }
 }
