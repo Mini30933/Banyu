@@ -35,6 +35,14 @@ class App : Application() {
         // 初始化本机 ADB（无线调试）连接管理器，仅准备密钥，不自动连接
         AdbBridge.init(this)
 
+        // 定时任务：恢复闹钟/兜底 Worker，保活开关开着则拉起前台服务
+        try {
+            com.roubao.autopilot.schedule.TaskScheduler.rescheduleAll(this)
+            com.roubao.autopilot.schedule.KeepAliveService.startIfEnabled(this)
+        } catch (e: Exception) {
+            android.util.Log.e("App", "定时任务恢复失败", e)
+        }
+
         // 初始化核心组件
         initializeComponents()
     }

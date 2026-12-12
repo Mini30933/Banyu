@@ -160,6 +160,7 @@ fun ChatScreen(
 settings: AppSettings,
 onControlRequest: (instruction: String, onResult: (Boolean, String) -> Unit) -> Unit,
 onOpenSettings: () -> Unit,
+openSessionId: String? = null,
 onUpdateWebSearchEnabled: (Boolean) -> Unit = {},
 onUpdateThinkingLevel: (Int) -> Unit = {},
 onUpdateShowThinking: (Boolean) -> Unit = {}
@@ -265,6 +266,14 @@ coveredCount = target.coveredCount
 compressNote = null
 compressBypass = false
 repository.setCurrentSessionId(target.id)
+}
+
+// 定时任务通知点击：重新加载会话并切到结果会话
+LaunchedEffect(openSessionId) {
+if (openSessionId != null && openSessionId != currentId) {
+sessions = repository.loadSessions()
+switchSession(openSessionId)
+}
 }
 
 fun newSession() {

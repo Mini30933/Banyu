@@ -99,6 +99,21 @@ class MainActivity : ComponentActivity() {
     // 是否需要跳转到记录详情（悬浮窗停止后触发）
     private val shouldNavigateToRecord = mutableStateOf(false)
 
+    // 定时任务通知点击：要打开的结果会话 ID
+    private val pendingOpenSessionId = mutableStateOf<String?>(null)
+
+    companion object {
+        const val EXTRA_OPEN_SESSION_ID = "open_session_id"
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(EXTRA_OPEN_SESSION_ID)?.let {
+            pendingOpenSessionId.value = it
+        }
+    }
+
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         Log.d(TAG, "Shizuku binder received")
         shizukuAvailable.value = true
@@ -136,6 +151,7 @@ class MainActivity : ComponentActivity() {
         deviceController = DeviceController(this)
         deviceController.setCacheDir(cacheDir)
         settingsManager = SettingsManager(this)
+        pendingOpenSessionId.value = intent?.getStringExtra(EXTRA_OPEN_SESSION_ID)
         executionRepository = ExecutionRepository(this)
 
         // 加载执行记录
@@ -416,6 +432,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     },
                                     onOpenSettings = { currentScreen = Screen.Settings },
+                                    openSessionId = pendingOpenSessionId.value,
                                     onUpdateWebSearchEnabled = { settingsManager.updateWebSearchEnabled(it) },
                                     onUpdateThinkingLevel = { settingsManager.updateThinkingLevel(it) },
                                     onUpdateShowThinking = { settingsManager.updateShowThinking(it) }

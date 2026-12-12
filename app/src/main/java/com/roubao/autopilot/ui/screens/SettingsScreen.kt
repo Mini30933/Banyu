@@ -117,6 +117,8 @@ fun SettingsScreen(
     var showCompressionRatioDialog by remember { mutableStateOf(false) }
     var showContextLengthDialog by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showScheduledTasks by remember { mutableStateOf(false) }
+    var showPersistenceGuide by remember { mutableStateOf(false) }
 
     // 无障碍服务开启状态（从系统设置返回时刷新）
     val context = LocalContext.current
@@ -639,6 +641,27 @@ fun SettingsScreen(
             )
         }
 
+        // 定时任务分组
+        item {
+            SettingsSection(title = "定时任务")
+        }
+
+        item {
+            SettingsItem(
+                icon = Icons.Default.Star,
+                title = "定时任务",
+                subtitle = "到点自动执行并发通知",
+                onClick = {
+                    // 持久化权限未齐时先自动弹出引导页，齐了直接进任务页
+                    if (com.roubao.autopilot.schedule.Persistence.allDone(context)) {
+                        showScheduledTasks = true
+                    } else {
+                        showPersistenceGuide = true
+                    }
+                }
+            )
+        }
+
         // 关于分组
         item {
             SettingsSection(title = "关于")
@@ -924,6 +947,28 @@ fun SettingsScreen(
                 onUpdateSuCommandEnabled(true)
                 showSuCommandWarningDialog = false
             }
+        )
+    }
+
+    // 后台持久化引导页：整页盖在设置之上，全部完成自动进定时任务页
+    if (showPersistenceGuide) {
+        PersistenceGuideScreen(
+            onBack = { showPersistenceGuide = false },
+            onComplete = {
+                showPersistenceGuide = false
+                showScheduledTasks = true
+            },
+            onSkip = {
+                showPersistenceGuide = false
+                showScheduledTasks = true
+            }
+        )
+    }
+
+    // 定时任务页：整页盖在设置之上
+    if (showScheduledTasks) {
+        ScheduledTasksScreen(
+            onBack = { showScheduledTasks = false }
         )
     }
 

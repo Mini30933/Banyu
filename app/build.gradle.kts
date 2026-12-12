@@ -77,6 +77,9 @@ dependencies {
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
+    // 定时任务兜底调度（WorkManager 任务由系统持久化，进程被杀/重启后仍在）
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
+
     // OkHttp for API calls
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
