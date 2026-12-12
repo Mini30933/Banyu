@@ -18,7 +18,15 @@ data class ChatMessage(
     /** 助手消息的思考过程（模型返回时保存；是否展示由设置开关决定，默认不展示） */
     val reasoning: String? = null,
     /** 联网搜索来源列表，每条为 "标题|链接" */
-    val sources: List<String> = emptyList()
+    val sources: List<String> = emptyList(),
+    /** 思考档位选了 Off 但平台仍返回思维链：照常展示，标题旁注明（平台硬返回） */
+    val thinkingIgnored: Boolean = false,
+    /** 本轮用量（输入/输出 token）；usageEstimated=true 表示本地估算而非 API 真实值 */
+    val usageIn: Int? = null,
+    val usageOut: Int? = null,
+    val usageEstimated: Boolean = false,
+    /** 用户反馈：0 无 / 1 喜欢 / -1 不喜欢（本地记录） */
+    val feedback: Int = 0
 )
 
 /**
@@ -110,6 +118,11 @@ class ChatRepository(context: Context) {
                         timestamp = m.optLong("ts", 0L),
                         image = m.optString("img").ifBlank { null },
                         reasoning = m.optString("reasoning").ifBlank { null },
+                        thinkingIgnored = m.optBoolean("thinkingIgnored", false),
+                        usageIn = if (m.has("usageIn")) m.optInt("usageIn") else null,
+                        usageOut = if (m.has("usageOut")) m.optInt("usageOut") else null,
+                        usageEstimated = m.optBoolean("usageEstimated", false),
+                        feedback = m.optInt("feedback", 0),
                         sources = m.optJSONArray("sources")?.let { arr ->
                             (0 until arr.length()).map { arr.optString(it) }
                         } ?: emptyList()
@@ -143,6 +156,11 @@ class ChatRepository(context: Context) {
                     put("ts", msg.timestamp)
                     msg.image?.let { put("img", it) }
                     msg.reasoning?.let { put("reasoning", it) }
+                    if (msg.thinkingIgnored) put("thinkingIgnored", true)
+                    msg.usageIn?.let { put("usageIn", it) }
+                    msg.usageOut?.let { put("usageOut", it) }
+                    if (msg.usageEstimated) put("usageEstimated", true)
+                    if (msg.feedback != 0) put("feedback", msg.feedback)
                     if (msg.sources.isNotEmpty()) put("sources", JSONArray(msg.sources))
                 })
             }

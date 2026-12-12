@@ -122,6 +122,7 @@ class ScheduledTaskWorker(context: Context, params: WorkerParameters) :
 
         return try {
             val outcome = try {
+                WebSearch.init(ctx)
                 WebSearch.search(task.instruction, SearchRegion.INTL, maxResults = 8)
             } catch (e: Exception) {
                 null // 搜索失败不阻断：让模型按已有知识回答，并在结果里注明

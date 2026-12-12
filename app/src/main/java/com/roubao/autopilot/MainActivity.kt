@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        WebSearch.init(applicationContext)
 
         // 设置边到边显示，深色状态栏和导航栏
         enableEdgeToEdge(

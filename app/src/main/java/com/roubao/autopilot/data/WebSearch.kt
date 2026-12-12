@@ -1,5 +1,6 @@
 package com.roubao.autopilot.data
 
+import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -56,9 +57,18 @@ object WebSearch {
     @Volatile
     private var activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
 
+    @Volatile
+    private var appContext: Context? = null
+
+    /** 必应 WebView 通道需要 Context 建 WebView，App 启动/定时任务执行前注入 */
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
     /** 停止按钮：中断正在进行的搜索请求 */
     fun cancelActive() {
         activeCalls.forEach { it.cancel() }
+        BingWebViewSearch.cancelActive()
     }
 
     private val client = OkHttpClient.Builder()
@@ -77,6 +87,7 @@ object WebSearch {
     private class Engine(
         val name: String,
         val warmupUrl: String? = null,
+        val webViewBing: Boolean = false,
         val buildRequest: (encQuery: String) -> RequestSpec
     )
 
@@ -181,13 +192,23 @@ object WebSearch {
             )
         }
 
+        val bingWebView = Engine("必应", webViewBing = true) { enc ->
+            RequestSpec(
+                url = "https://cn.bing.com/search?q=$enc&ensearch=0",
+                parser = SearchParsers::parseBingHtml,
+                referer = "https://cn.bing.com/"
+            )
+        }
+
+        // 第一层只放真机验证国内能通的引擎并行（360 已验证兜底成功），
+        // 必应直连国内降级已证实，降到第二层且先走 WebView 通道，不拖慢正常搜索
         val tier1 = when (region) {
-            SearchRegion.CN -> listOf(baidu, shenma, so360, sogou, bingCn)
-            SearchRegion.INTL -> listOf(bingIntl, baidu, shenma, so360, sogou)
+            SearchRegion.CN -> listOf(so360, shenma, baidu, sogou)
+            SearchRegion.INTL -> listOf(so360, baidu, shenma, sogou)
         }
         val tier2 = when (region) {
-            SearchRegion.CN -> listOf(bingIntl, bingIntlHtml, baiduJson, ddgLite, mojeek, brave, ecosia)
-            SearchRegion.INTL -> listOf(bingCn, bingIntlHtml, baiduJson, ddgLite, mojeek, brave, ecosia)
+            SearchRegion.CN -> listOf(bingWebView, bingCn, bingIntl, bingIntlHtml, baiduJson, ddgLite, mojeek, brave, ecosia)
+            SearchRegion.INTL -> listOf(bingWebView, bingIntl, bingCn, bingIntlHtml, baiduJson, ddgLite, mojeek, brave, ecosia)
         }
         return tier1 to tier2
     }
@@ -240,7 +261,7 @@ object WebSearch {
 
         // 第一层并行：国内可达的四源一起问，单源被反爬不影响其他源
         val tier1Results = coroutineScope {
-            tier1.map { engine -> async { runEngine(engine, q, enc) } }.awaitAll()
+            tier1.map { engine -> async { runEngine(engine, q, enc, region) } }.awaitAll()
         }
         currentCoroutineContext().ensureActive()
         tier1Results.forEach { absorb(it) }
@@ -249,7 +270,7 @@ object WebSearch {
         // 第二层逐个兜底，够数即停
         for (engine in tier2) {
             currentCoroutineContext().ensureActive()
-            absorb(runEngine(engine, q, enc))
+            absorb(runEngine(engine, q, enc, region))
             if (collected.size >= 3) break
         }
         if (collected.isNotEmpty()) return@withContext outcome()
@@ -257,8 +278,17 @@ object WebSearch {
         throw WebSearchException("联网搜索失败（${failures.joinToString("；")}）")
     }
 
-    private suspend fun runEngine(engine: Engine, query: String, enc: String): EngineResult {
+    private suspend fun runEngine(engine: Engine, query: String, enc: String, region: SearchRegion): EngineResult {
         return try {
+            if (engine.webViewBing) {
+                val ctx = appContext
+                    ?: return EngineResult(engine.name, emptyList(), "未初始化")
+                val results = BingWebViewSearch.search(ctx, query, region)
+                return EngineResult(
+                    engine.name, results,
+                    if (results.isEmpty()) "无结果" else null
+                )
+            }
             engine.warmupUrl?.let { warmup(it) }
             val spec = engine.buildRequest(
                 // DDG Lite 走表单 POST，q 要传原文由 FormBody 编码；其余引擎 URL 里用已编码的

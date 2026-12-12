@@ -417,7 +417,10 @@ class VLMClient(
     data class StreamOutcome(
         val content: String,
         val reasoning: String,
-        val toolCalls: List<ToolCall>
+        val toolCalls: List<ToolCall>,
+        /** API 返回的真实用量（stream_options include_usage）；平台不返回则为 null，调用方估算兜底 */
+        val usageIn: Int? = null,
+        val usageOut: Int? = null
     )
 
     /** 平台/模型不支持工具调用时抛出，调用方改走「一轮判断」兜底 */
@@ -440,23 +443,28 @@ class VLMClient(
         onDelta: (reasoningDelta: String, contentDelta: String) -> Unit = { _, _ -> }
     ): Result<StreamOutcome> = withContext(Dispatchers.IO) {
         var includeThinking = thinkingLevel != null && model !in unsupportedThinkingModels
+        var thinkingVariant = 0
+        var includeUsage = true
         var includeTemperature = true
         var lastException: Exception? = null
 
         // 最多尝试：原样 → 去思考 → 去温度（组合降级），网络错误不重试流（避免重复输出）
-        for (attempt in 1..3) {
+        for (attempt in 1..5) {
             val requestBody = JSONObject().apply {
                 put("model", model)
                 put("messages", messagesJson)
                 put("max_tokens", 8192)
                 if (includeTemperature) put("temperature", temperature)
                 put("stream", true)
+                if (includeUsage) {
+                    put("stream_options", JSONObject().put("include_usage", true))
+                }
                 if (tools != null) {
                     put("tools", tools)
                     put("tool_choice", "auto")
                 }
                 if (includeThinking && thinkingLevel != null) {
-                    applyThinkingParams(this, model, thinkingLevel)
+                    applyThinkingParams(this, model, thinkingLevel, thinkingVariant)
                 }
             }
             val request = Request.Builder()
@@ -488,10 +496,21 @@ class VLMClient(
                             (bodyLower.contains("parameter") || bodyLower.contains("param") ||
                                 bodyLower.contains("field")))
                     )
+                val usageProblem = includeUsage &&
+                    (bodyLower.contains("stream_options") || bodyLower.contains("include_usage"))
                 when {
+                    usageProblem -> {
+                        includeUsage = false
+                        continue
+                    }
                     thinkingProblem && !toolProblem -> {
-                        includeThinking = false
-                        unsupportedThinkingModels.add(model)
+                        // 分级降级：完整组合被拒先退到核心参数，再被拒才去掉并记住
+                        if (thinkingVariant == 0) {
+                            thinkingVariant = 1
+                        } else {
+                            includeThinking = false
+                            unsupportedThinkingModels.add(model)
+                        }
                         continue
                     }
                     temperatureProblem -> {
@@ -563,7 +582,12 @@ class VLMClient(
                 val calls = parseToolCalls(message.optJSONArray("tool_calls"))
                 if (reasoning.isNotEmpty()) onDelta(reasoning, "")
                 if (content.isNotEmpty()) onDelta("", content)
-                return StreamOutcome(content, reasoning, calls)
+                val usage = json.optJSONObject("usage")
+                return StreamOutcome(
+                    content, reasoning, calls,
+                    usageIn = usage?.optInt("prompt_tokens")?.takeIf { it > 0 },
+                    usageOut = usage?.optInt("completion_tokens")?.takeIf { it > 0 }
+                )
             }
 
             val contentSb = StringBuilder()
@@ -572,6 +596,8 @@ class VLMClient(
             val toolIds = mutableMapOf<Int, String>()
             val toolNames = mutableMapOf<Int, String>()
             val toolArgs = mutableMapOf<Int, StringBuilder>()
+            var usageIn: Int? = null
+            var usageOut: Int? = null
 
             val source = body.source()
             while (true) {
@@ -591,6 +617,11 @@ class VLMClient(
                     throw ApiResponseException(
                         "接口返回错误: ${error.optString("message").ifBlank { error.toString() }}"
                     )
+                }
+                // include_usage 的最后一块 choices 为空、只有 usage，先取用量再处理增量
+                json.optJSONObject("usage")?.let { usage ->
+                    usage.optInt("prompt_tokens").takeIf { it > 0 }?.let { usageIn = it }
+                    usage.optInt("completion_tokens").takeIf { it > 0 }?.let { usageOut = it }
                 }
                 val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
                 val delta = choice.optJSONObject("delta")
@@ -641,7 +672,7 @@ class VLMClient(
             if (content.isBlank() && calls.isEmpty()) {
                 throw ApiResponseException("接口回复内容为空")
             }
-            return StreamOutcome(content, reasoning, calls)
+            return StreamOutcome(content, reasoning, calls, usageIn, usageOut)
         }
         } finally {
             if (activeStreamCall === call) activeStreamCall = null
@@ -677,8 +708,9 @@ class VLMClient(
     ): Result<String> = withContext(Dispatchers.IO) {
         var lastException: Exception? = null
         var includeThinking = thinkingLevel != null && model !in unsupportedThinkingModels
+        var thinkingVariant = 0
 
-        for (attempt in 1..MAX_RETRIES) {
+        for (attempt in 1..MAX_RETRIES + 1) {
             try {
                 val requestBody = JSONObject().apply {
                     put("model", model)
@@ -686,7 +718,7 @@ class VLMClient(
                     put("max_tokens", 8192)
                     put("temperature", temperature)
                     if (includeThinking && thinkingLevel != null) {
-                        applyThinkingParams(this, model, thinkingLevel)
+                        applyThinkingParams(this, model, thinkingLevel, thinkingVariant)
                     }
                 }
 
@@ -720,8 +752,12 @@ class VLMClient(
                                     bodyLower.contains("field")))
                         )
                     if (thinkingProblem) {
-                        includeThinking = false
-                        unsupportedThinkingModels.add(model)
+                        if (thinkingVariant == 0) {
+                            thinkingVariant = 1
+                        } else {
+                            includeThinking = false
+                            unsupportedThinkingModels.add(model)
+                        }
                     }
                 }
             } catch (e: Exception) {

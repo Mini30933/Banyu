@@ -65,7 +65,7 @@ object SearchParsers {
         return results
     }
 
-    private fun resolveBingRedirect(url: String): String {
+    fun resolveBingRedirect(url: String): String {
         if (!url.contains("/ck/a")) return url
         val u = Regex("""[?&]u=([^&]+)""").find(url)?.groupValues?.get(1) ?: return url
         val encoded = u.removePrefix("a1")

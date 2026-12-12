@@ -21,6 +21,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import android.widget.Toast
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.layout.*
@@ -31,12 +45,16 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -49,6 +67,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -61,6 +80,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
@@ -72,6 +92,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.ImeAction
 import com.roubao.autopilot.data.AppSettings
 import com.roubao.autopilot.data.WebSearch
 import com.roubao.autopilot.data.ChatExporter
@@ -110,6 +131,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -200,6 +223,11 @@ var activeClient by remember { mutableStateOf<VLMClient?>(null)}
 var stopRequested by remember { mutableStateOf(false)}
 var followBottom by remember { mutableStateOf(true)}
 var showThinkingPanel by remember { mutableStateOf(false)}
+var menuTargetIndex by remember { mutableStateOf<Int?>(null)}
+var selectTextIndex by remember { mutableStateOf<Int?>(null)}
+var usageTargetIndex by remember { mutableStateOf<Int?>(null)}
+var editingIndex by remember { mutableStateOf<Int?>(null)}
+var finishedDot by remember { mutableStateOf(false)}
 // 流式输出的中间状态（边生成边显示，完成后落成正式消息）
 var streamingContent by remember { mutableStateOf("")}
 var streamingReasoning by remember { mutableStateOf("")}
@@ -790,12 +818,27 @@ text = text.substring(0, idx).trim()
 streamingContent = ""
 streamingReasoning = ""
 streamingSources = emptyList()
+val reasoningText = outcome.reasoning.trim()
+val thinkingOff = settings.thinkingLevel == ThinkingLevel.OFF.ordinal
+if (text.isBlank() && reasoningText.isNotBlank()) {
+// 部分模型把正文放在 reasoning_content 里：当正文展示，不算平台忽略关闭
+text = reasoningText
+}
 if (text.isNotBlank()) {
-messages = messages + ChatMessage(
+// 本轮用量：优先 API 真实 usage，没有就本地估算并注明
+val realUsage = outcome.usageIn != null && outcome.usageOut != null
+val finalMsg = ChatMessage(
 "assistant", text,
-reasoning = outcome.reasoning.trim().ifBlank { null },
-sources = sources
+reasoning = if (text == reasoningText) null else reasoningText.ifBlank { null },
+sources = sources,
+thinkingIgnored = thinkingOff && reasoningText.isNotBlank() && text != reasoningText,
+usageIn = outcome.usageIn ?: contextTokens(),
+usageOut = outcome.usageOut ?: estimateTokens(text + reasoningText),
+usageEstimated = !realUsage
 )
+// 流式气泡落成正式消息：预标记已播入场，避免整屏刷新式闪烁
+seenMessageKeys.add("${finalMsg.timestamp}-${finalMsg.role}-${finalMsg.content.hashCode()}")
+messages = messages + finalMsg
 persist()
 }
 if (allowControl && !control.isNullOrBlank()) {
@@ -833,11 +876,14 @@ streamingReasoning = ""
 searchingNote = null
 streamingSources = emptyList()
 if (partial.isNotBlank() || partialReasoning.isNotBlank()) {
-messages = messages + ChatMessage(
+val partialMsg = ChatMessage(
 "assistant", partial.ifBlank { "（已停止生成）" },
 reasoning = partialReasoning.ifBlank { null },
-sources = partialSources
+sources = partialSources,
+thinkingIgnored = settings.thinkingLevel == ThinkingLevel.OFF.ordinal && partialReasoning.isNotBlank()
 )
+seenMessageKeys.add("${partialMsg.timestamp}-${partialMsg.role}-${partialMsg.content.hashCode()}")
+messages = messages + partialMsg
 } else {
 messages = messages + ChatMessage("system", "（已停止生成）")
 }
@@ -853,53 +899,6 @@ persist()
 }
 }
 
-fun send() {
-val text = inputText.trim()
-val img = pendingImage
-if ((text.isEmpty() && img == null) || isSending) {
-return
-}
-if (needCompress()) {
-compressNote = "对话已达到上下文的 ${settings.compressionTriggerPercent}%，请先点上方「压缩对话」按钮再发送"
-return
-}
-inputText = ""
-pendingImage = null
-followBottom = true
-keyboardController?.hide()
-focusManager.clearFocus()
-messages = messages + ChatMessage("user", text, image = img)
-persist()
-if (settings.apiKey.isBlank() && settings.currentProviderId!= "mai_ui") {
-messages = messages + ChatMessage("system", "（还没配置 API：请先到「设置」里填好 API 地址和 Key）")
-persist()
-return
-}
-stopRequested = false
-sendJob = scope.launch {
-isSending = true
-try {
-val client = buildClient()
-requestReply(client, allowControl = true)
-} finally {
-isSending = false
-sendJob = null
-activeClient = null
-}
-}
-}
-
-// 右下角停止按钮：中断流式请求与搜索，已生成内容在 requestReply 里保留落盘
-fun stopGeneration() {
-if (!isSending) {
-return
-}
-stopRequested = true
-activeClient?.cancelStream()
-WebSearch.cancelActive()
-sendJob?.cancel()
-}
-
 // 自动跟随滚动：仅当用户就在底部附近时跟随；用户手动滑离底部后暂停跟随（回到底部按钮恢复），
 // 流式结束不强制拉回。修复思考内容很长时被锁在思考顶部、往下滑立刻复位的问题。
 fun isNearBottom(): Boolean {
@@ -910,11 +909,31 @@ return false
 }
 return last.offset + last.size <= info.viewportEndOffset + 160
 }
+// 平滑滚到底部：不能用 animateScrollToItem(index, Int.MAX_VALUE)——动画距离估算会整数溢出，
+// 列表反而跳回最上面（用户真机报「一点发送跳到第一条」）。先定位到末项（已在附近则跳过），
+// 再按实际像素差 animateScrollBy 对齐底部。
+suspend fun scrollToBottomSmooth() {
+val info = listState.layoutInfo
+val total = info.totalItemsCount
+if (total == 0) return
+val lastVisible = info.visibleItemsInfo.lastOrNull()
+if (lastVisible == null || lastVisible.index < total - 1) {
+listState.animateScrollToItem(total - 1)
+}
+val info2 = listState.layoutInfo
+val last = info2.visibleItemsInfo.lastOrNull() ?: return
+if (last.index == total - 1) {
+val delta = (last.offset + last.size - info2.viewportEndOffset + 24).toFloat()
+if (delta > 1f) listState.animateScrollBy(delta)
+}
+}
+
 LaunchedEffect(listState) {
 snapshotFlow { listState.isScrollInProgress to isNearBottom() }
 .collect { (scrolling, nearBottom) ->
 if (nearBottom) {
 followBottom = true
+finishedDot = false
 } else if (scrolling) {
 followBottom = false
 }
@@ -931,15 +950,119 @@ listState.scrollToItem(messages.size - 1, Int.MAX_VALUE)
 
 LaunchedEffect(streamingContent.length / 24, streamingReasoning.length / 24, searchingNote) {
 if (isSending && followBottom && messages.isNotEmpty()) {
-listState.animateScrollToItem(messages.size, Int.MAX_VALUE)
+scrollToBottomSmooth()
 }
 }
 
 LaunchedEffect(messages.size, isSending) {
-val count = messages.size + if (isSending) 1 else 0
-if (count > 0 && messages.isNotEmpty() && followBottom) {
-listState.animateScrollToItem(count - 1, Int.MAX_VALUE)
+// 生成开始/新用户消息：跟到底部；生成结束落正式消息：不强制拉底，保持当前位置不跳变
+if (messages.isNotEmpty() && followBottom && (isSending || isNearBottom())) {
+scrollToBottomSmooth()
 }
+}
+
+// 启动一轮生成（发送/重新生成共用）
+fun launchReply() {
+stopRequested = false
+sendJob = scope.launch {
+isSending = true
+try {
+val client = buildClient()
+requestReply(client, allowControl = true)
+} finally {
+isSending = false
+sendJob = null
+activeClient = null
+// 输出完毕：用户不在底部才亮红点，在底部看着则视为已读
+if (!isNearBottom()) finishedDot = true
+}
+}
+}
+
+// 长按菜单动作
+fun editMessage(index: Int) {
+val msg = messages.getOrNull(index) ?: return
+editingIndex = index
+inputText = msg.content
+pendingImage = msg.image
+showThinkingPanel = false
+}
+
+fun regenerateMessage(index: Int) {
+if (isSending) return
+if (messages.getOrNull(index)?.role != "assistant") return
+if (messages.subList(0, index).none { it.role == "user" }) return
+messages = messages.subList(0, index)
+if (coveredCount > index) {
+coveredCount = 0
+summary = ""
+}
+followBottom = true
+finishedDot = false
+persist()
+if (settings.apiKey.isBlank() && settings.currentProviderId != "mai_ui") {
+messages = messages + ChatMessage("system", "（还没配置 API：请先到「设置」里填好 API 地址和 Key）")
+persist()
+return
+}
+launchReply()
+}
+
+fun toggleFeedback(index: Int, value: Int) {
+val msg = messages.getOrNull(index) ?: return
+val next = if (msg.feedback == value) 0 else value
+messages = messages.mapIndexed { i, m -> if (i == index) m.copy(feedback = next) else m }
+persist()
+}
+
+// 右下角停止按钮：中断流式请求与搜索，已生成内容在 requestReply 里保留落盘
+fun stopGeneration() {
+if (!isSending) {
+return
+}
+stopRequested = true
+activeClient?.cancelStream()
+WebSearch.cancelActive()
+sendJob?.cancel()
+}
+
+
+
+fun send() {
+val text = inputText.trim()
+val img = pendingImage
+if ((text.isEmpty() && img == null) || isSending) {
+return
+}
+if (needCompress()) {
+compressNote = "对话已达到上下文的 ${settings.compressionTriggerPercent}%，请先点上方「压缩对话」按钮再发送"
+return
+}
+showThinkingPanel = false
+inputText = ""
+pendingImage = null
+followBottom = true
+finishedDot = false
+keyboardController?.hide()
+focusManager.clearFocus()
+// 修改重发：从被修改的那条起截断，后面的消息移除，再按新内容生成
+val editIdx = editingIndex
+editingIndex = null
+if (editIdx != null && editIdx in messages.indices) {
+messages = messages.subList(0, editIdx)
+if (coveredCount > editIdx) {
+coveredCount = 0
+summary = ""
+}
+}
+messages = messages + ChatMessage("user", text, image = img)
+persist()
+if (settings.apiKey.isBlank() && settings.currentProviderId!= "mai_ui") {
+messages = messages + ChatMessage("system", "（还没配置 API：请先到「设置」里填好 API 地址和 Key）")
+persist()
+return
+}
+launchReply()
 }
 
 ModalNavigationDrawer(
@@ -1062,12 +1185,40 @@ messages,
 key = { _, msg -> "${msg.timestamp}-${msg.role}-${msg.content.hashCode()}" }
 ) { index, msg ->
 // 全局动效（v1.16）：新消息淡入 + 轻微上移落定；旧消息上下移动时平滑跟位
-Box(
+Column(
 modifier = Modifier
 .animateItemPlacement(BanyuMotion.ItemPlacementSpring)
-.enterOnce(seenMessageKeys, "${msg.timestamp}-${msg.role}-${msg.content.hashCode()}", index)
+.enterOnce(seenMessageKeys, "${msg.timestamp}-${msg.role}-${msg.content.hashCode()}", 0)
+.then(
+if (msg.role == "user" || msg.role == "assistant") {
+Modifier.combinedClickable(
+onClick = {},
+onLongClick = { if (!isSending) menuTargetIndex = index }
+)
+} else Modifier
+)
 ) {
+if (selectTextIndex == index) {
+SelectionContainer {
 ChatBubble(msg, settings.showThinking)
+}
+Row(
+modifier = Modifier.fillMaxWidth(),
+horizontalArrangement = Arrangement.End
+) {
+Text(
+text = "选择文本中 · 完成",
+fontSize = 12.sp,
+color = colors.primary,
+modifier = Modifier
+.clip(RoundedCornerShape(8.dp))
+.clickable { selectTextIndex = null }
+.padding(horizontal = 8.dp, vertical = 4.dp)
+)
+}
+} else {
+ChatBubble(msg, settings.showThinking)
+}
 }
 }
 if (isSending) {
@@ -1077,7 +1228,8 @@ content = streamingContent,
 reasoning = streamingReasoning,
 searchingNote = searchingNote,
 sources = streamingSources,
-showThinking = settings.showThinking
+showThinking = settings.showThinking,
+thinkingOff = settings.thinkingLevel == ThinkingLevel.OFF.ordinal
 )
 }
 }
@@ -1090,18 +1242,22 @@ info.totalItemsCount > 0 &&
 (info.visibleItemsInfo.lastOrNull()?.index ?: 0) < info.totalItemsCount - 1
 }
 }
-if (showScrollDown) {
+if (showScrollDown || finishedDot) {
 Box(
 modifier = Modifier
 .align(Alignment.BottomEnd)
 .padding(end = 16.dp, bottom = 12.dp)
+) {
+Box(
+modifier = Modifier
 .size(42.dp)
 .clip(CircleShape)
 .background(colors.backgroundCard)
 .clickable {
 followBottom = true
+finishedDot = false
 scope.launch {
-if (totalItems > 0) listState.animateScrollToItem(totalItems - 1, Int.MAX_VALUE)
+if (totalItems > 0) scrollToBottomSmooth()
 }
 },
 contentAlignment = Alignment.Center
@@ -1113,7 +1269,86 @@ tint = colors.textPrimary,
 modifier = Modifier.size(26.dp)
 )
 }
+// 输出完毕红点：右上角小圆点，点回到底部后消失
+val dotScale by animateFloatAsState(
+targetValue = if (finishedDot) 1f else 0f,
+animationSpec = BanyuMotion.PressSpring,
+label = "finishedDot"
+)
+if (dotScale > 0.01f) {
+Box(
+modifier = Modifier
+.align(Alignment.TopEnd)
+.offset(x = 2.dp, y = (-2).dp)
+.size(11.dp)
+.graphicsLayer {
+scaleX = dotScale
+scaleY = dotScale
 }
+.clip(CircleShape)
+.background(Color(0xFFFF3B30))
+)
+}
+}
+}
+}
+}
+
+
+// 长按消息菜单（仿 DeepSeek 深灰圆角卡；用户消息与模型消息菜单项不同）
+val clipboard = LocalClipboardManager.current
+menuTargetIndex?.let { idx ->
+val msg = messages.getOrNull(idx)
+if (msg == null) {
+menuTargetIndex = null
+} else {
+MessageMenuDialog(
+isUser = msg.role == "user",
+feedback = msg.feedback,
+onDismiss = { menuTargetIndex = null },
+onCopy = {
+clipboard.setText(AnnotatedString(msg.content))
+Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+menuTargetIndex = null
+},
+onSelectText = {
+selectTextIndex = idx
+menuTargetIndex = null
+},
+onEdit = {
+editMessage(idx)
+menuTargetIndex = null
+},
+onRegenerate = {
+menuTargetIndex = null
+regenerateMessage(idx)
+},
+onFeedback = { value ->
+toggleFeedback(idx, value)
+menuTargetIndex = null
+},
+onUsage = {
+usageTargetIndex = idx
+menuTargetIndex = null
+}
+)
+}
+}
+usageTargetIndex?.let { idx ->
+val msg = messages.getOrNull(idx)
+if (msg == null) {
+usageTargetIndex = null
+} else {
+// 历史消息没存用量时现估：输入≈此前上下文，输出≈本条内容，注明约
+val estimated = msg.usageIn == null || msg.usageOut == null || msg.usageEstimated
+val usageIn = msg.usageIn ?: messages.subList(0, idx).sumOf { estimateTokens(it.content) }
+val usageOut = msg.usageOut ?: estimateTokens(msg.content + (msg.reasoning ?: ""))
+UsageDialog(
+usageIn = usageIn,
+usageOut = usageOut,
+estimated = estimated,
+onDismiss = { usageTargetIndex = null }
+)
 }
 }
 
@@ -1199,6 +1434,29 @@ pendingImage = null
 }
 Spacer(modifier = Modifier.height(10.dp))
 }
+if (editingIndex != null) {
+Row(verticalAlignment = Alignment.CenterVertically) {
+Text(
+text = "正在修改这条消息，发送后从这里重新生成",
+fontSize = 12.sp,
+color = colors.primary,
+modifier = Modifier.weight(1f)
+)
+Icon(
+imageVector = Icons.Default.Close,
+contentDescription = "取消修改",
+tint = colors.textHint,
+modifier = Modifier
+.size(18.dp)
+.clickable {
+editingIndex = null
+inputText = ""
+pendingImage = null
+}
+)
+}
+Spacer(modifier = Modifier.height(8.dp))
+}
 BasicTextField(
 value = inputText,
 onValueChange = { inputText = it},
@@ -1207,6 +1465,8 @@ color = colors.textPrimary,
 fontSize = 15.sp
 ),
 cursorBrush = SolidColor(colors.primary),
+keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+keyboardActions = KeyboardActions(onSend = { send() }),
 modifier = Modifier.fillMaxWidth(),
 decorationBox = { innerTextField ->
 Box {
@@ -1224,16 +1484,39 @@ innerTextField()
 
 Spacer(modifier = Modifier.height(12.dp))
 
-Row(verticalAlignment = Alignment.CenterVertically) {
-// 联网搜索开关（紧凑胶囊，按内容宽度；思考展开时让位收起）
-val searchOn = settings.webSearchEnabled
-AnimatedVisibility(
-visible = !showThinkingPanel,
-enter = expandHorizontally(BanyuMotion.SizeSpring) + fadeIn(tween(180, easing = BanyuMotion.EaseOut)),
-exit = shrinkHorizontally(BanyuMotion.SizeSpring) + fadeOut(tween(120))
+// 底部功能行形变（用户 2026-12-12 定）：点思考按钮展开时，联网搜索 / + / 发送
+// 动画灰飞烟灭（淡出+缩小），思考框从按钮位置动画挤过去占满输入卡全宽；
+// 点标题行收起反向动画；点发送（键盘发送键）时思考框同样动画收回、消息照常发出。
+// 单进度值驱动全部形变，内容按实际宽度测量，不重叠不挤压不跳动。
+val thinkingProgress by animateFloatAsState(
+targetValue = if (showThinkingPanel) 1f else 0f,
+animationSpec = tween(380, easing = BanyuMotion.EaseOut),
+label = "thinkingExpand"
+)
+val tp = thinkingProgress.coerceIn(0f, 1f)
+val density = LocalDensity.current
+var thinkingBtnX by remember { mutableStateOf(108f) }
+var thinkingBtnW by remember { mutableStateOf(128f) }
+var thinkingPanelH by remember { mutableStateOf(166f) }
+val bottomAreaH by animateDpAsState(
+targetValue = if (showThinkingPanel) thinkingPanelH.dp else 40.dp,
+animationSpec = tween(380, easing = BanyuMotion.EaseOut),
+label = "bottomAreaH"
+)
+BoxWithConstraints(
+modifier = Modifier
+.fillMaxWidth()
+.height(bottomAreaH)
 ) {
-Row(verticalAlignment = Alignment.CenterVertically) {
-// 仿 DeepSeek「智能搜索」：描边胶囊；开启态深色下深蓝半透明底+蓝字，浅色蓝底白字
+val totalW = maxWidth
+// 收起态层：联网搜索 + 思考按钮 + 右侧 +/发送
+Row(
+verticalAlignment = Alignment.CenterVertically,
+modifier = Modifier
+.fillMaxWidth()
+.align(Alignment.BottomCenter)
+) {
+val searchOn = settings.webSearchEnabled
 val searchAccent = Color(0xFF6E8BFF)
 Surface(
 shape = RoundedCornerShape(50),
@@ -1252,10 +1535,17 @@ else -> Color(0xFFE2E2E6)
 }
 ),
 modifier = Modifier
-.iosClickable(RoundedCornerShape(50)) { onUpdateWebSearchEnabled(!searchOn) }
+.graphicsLayer {
+alpha = 1f - tp
+scaleX = 1f - 0.35f * tp
+scaleY = 1f - 0.35f * tp
+}
+.iosClickable(RoundedCornerShape(50)) {
+if (!showThinkingPanel) onUpdateWebSearchEnabled(!searchOn)
+}
 ) {
 Row(
-modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 Icon(
@@ -1266,12 +1556,12 @@ tint = when {
 colors.isDark -> searchAccent
 else -> Color.White
 },
-modifier = Modifier.size(15.dp)
+modifier = Modifier.size(14.dp)
 )
-Spacer(modifier = Modifier.width(5.dp))
+Spacer(modifier = Modifier.width(4.dp))
 Text(
 text = "联网搜索",
-fontSize = 14.sp,
+fontSize = 13.sp,
 fontWeight = if (searchOn) FontWeight.Bold else FontWeight.Normal,
 color = when {
 !searchOn -> colors.textSecondary
@@ -1282,115 +1572,63 @@ else -> Color.White
 }
 }
 Spacer(modifier = Modifier.width(8.dp))
-}
-}
-
-// 思考等级小按钮：点击后按钮本身形变延长展开（不是另弹面板），
-// 展开区内最上面是「展示思考内容」开关（默认关），下面是 Codex 规格滑块；
-// 点展开区标题行收起，缩回小按钮
+// 思考等级小按钮：展开时由下方思考框形变接管，本体先淡出
 val levelLabel = ThinkingLevel.fromIndex(settings.thinkingLevel).label
-val thinkingCorner by animateDpAsState(
-targetValue = if (showThinkingPanel) 20.dp else 16.dp,
-animationSpec = tween(280, easing = BanyuMotion.EaseOut),
-label = "thinkingCorner"
-)
 Surface(
-shape = RoundedCornerShape(thinkingCorner),
+shape = RoundedCornerShape(16.dp),
 color = colors.backgroundCard,
-border = if (showThinkingPanel) null else BorderStroke(
+border = BorderStroke(
 1.dp,
 if (colors.isDark) Color(0xFF3D3D3D) else Color(0xFFE2E2E6)
 ),
-modifier = (if (showThinkingPanel) Modifier.weight(1f) else Modifier)
-.animateContentSize(BanyuMotion.SizeSpring)
-.then(
-if (showThinkingPanel) Modifier
-else Modifier.iosClickable(RoundedCornerShape(50)) { showThinkingPanel = true }
-)
+modifier = Modifier
+.onGloballyPositioned {
+thinkingBtnX = it.positionInParent().x / density.density
+thinkingBtnW = it.size.width / density.density
+}
+.graphicsLayer {
+alpha = (1f - tp * 1.8f).coerceIn(0f, 1f)
+scaleX = 1f - 0.15f * tp
+scaleY = 1f - 0.15f * tp
+}
+.iosClickable(RoundedCornerShape(50)) {
+if (!showThinkingPanel) showThinkingPanel = true
+}
 ) {
-if (!showThinkingPanel) {
 Row(
-modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 Text(
 text = buildAnnotatedString {
-// 「思考 · 」保持原色，只有档位英文名用档位色（Max 紫、High 紫、Medium/Low 蓝、Off 灰）
+// 「思考 · 」保持原色，只有档位英文名用档位色
 append("思考 · ")
 withStyle(SpanStyle(color = thinkingLevelColor(ThinkingLevel.fromIndex(settings.thinkingLevel)))) {
 append(levelLabel)
 }
 },
-fontSize = 14.sp,
+fontSize = 13.sp,
 color = colors.textSecondary
 )
-Spacer(modifier = Modifier.width(3.dp))
+Spacer(modifier = Modifier.width(2.dp))
 Icon(
 imageVector = Icons.Default.KeyboardArrowUp,
 contentDescription = null,
 tint = colors.textSecondary,
-modifier = Modifier.size(15.dp)
-)
-}
-} else {
-Column(
-modifier = Modifier
-.fillMaxWidth()
-.padding(horizontal = 14.dp, vertical = 10.dp)
-) {
-Row(
-verticalAlignment = Alignment.CenterVertically,
-modifier = Modifier
-.clip(RoundedCornerShape(12.dp))
-.iosClickable(RoundedCornerShape(12.dp)) { showThinkingPanel = false }
-.padding(vertical = 2.dp)
-) {
-Column(modifier = Modifier.weight(1f)) {
-Text(text = "展示思考内容", fontSize = 14.sp, color = colors.textPrimary)
-Text(
-text = "默认关闭，不打扰角色扮演氛围",
-fontSize = 12.sp,
-color = colors.textHint
-)
-}
-Switch(
-checked = settings.showThinking,
-onCheckedChange = { onUpdateShowThinking(it) },
-colors = SwitchDefaults.colors(
-checkedThumbColor = Color.White,
-checkedTrackColor = colors.primary,
-uncheckedThumbColor = colors.textHint,
-uncheckedTrackColor = colors.surfaceVariant,
-uncheckedBorderColor = Color.Transparent
-)
-)
-Icon(
-imageVector = Icons.Default.KeyboardArrowDown,
-contentDescription = "收起思考等级",
-tint = colors.textSecondary,
-modifier = Modifier.size(20.dp)
-)
-}
-Spacer(modifier = Modifier.height(4.dp))
-ThinkingSlider(
-level = ThinkingLevel.fromIndex(settings.thinkingLevel),
-onLevelChange = { onUpdateThinkingLevel(it.ordinal) }
+modifier = Modifier.size(14.dp)
 )
 }
 }
-}
-
-if (!showThinkingPanel) {
 Spacer(modifier = Modifier.weight(1f))
-}
-
-// 右侧：+ 圆形描边按钮、发送/停止按钮（仿 DeepSeek 右下角；思考展开时也保留，停止随时可达）
-// 固定总宽不被左侧胶囊/思考展开区压缩（真机曾把停止按钮挤成窄条）
+// 右侧：+ 圆形描边按钮、发送/停止按钮（展开思考时灰飞烟灭让位）
 Row(
 verticalAlignment = Alignment.CenterVertically,
-modifier = Modifier.requiredWidth(96.dp)
+modifier = Modifier.graphicsLayer {
+alpha = 1f - tp
+scaleX = 1f - 0.35f * tp
+scaleY = 1f - 0.35f * tp
+}
 ) {
-Spacer(modifier = Modifier.width(8.dp))
 Box(
 modifier = Modifier
 .requiredSize(40.dp)
@@ -1400,7 +1638,9 @@ modifier = Modifier
 if (colors.isDark) Color(0xFF4A4A4A) else Color(0xFFD8D8DE),
 CircleShape
 )
-.iosClickable(CircleShape) { imagePicker.launch("image/*") },
+.iosClickable(CircleShape) {
+if (!showThinkingPanel) imagePicker.launch("image/*")
+},
 contentAlignment = Alignment.Center
 ) {
 Icon(
@@ -1411,7 +1651,7 @@ modifier = Modifier.size(22.dp)
 )
 }
 Spacer(modifier = Modifier.width(8.dp))
-// 发送 ⇄ 停止：生成中变蓝色圆形+白色方块（DeepSeek 同款），点按立即停止
+// 发送 ⇄ 停止：生成中变蓝色圆形+白色方块，点按立即停止
 val canSend = (inputText.isNotBlank() || pendingImage != null) && !isSending
 AnimatedContent(
 targetState = isSending,
@@ -1428,7 +1668,9 @@ modifier = Modifier
 .requiredSize(40.dp)
 .clip(CircleShape)
 .background(colors.primary)
-.iosClickable(CircleShape) { stopGeneration() },
+.iosClickable(CircleShape) {
+if (!showThinkingPanel) stopGeneration()
+},
 contentAlignment = Alignment.Center
 ) {
 Box(
@@ -1456,6 +1698,94 @@ tint = if (canSend) Color.White else colors.textHint,
 modifier = Modifier.size(20.dp)
 )
 }
+}
+}
+}
+}
+// 展开态层：思考框从按钮位置长宽、挤过去占满全宽
+if (showThinkingPanel || tp > 0.01f) {
+val panelW = (thinkingBtnW + (totalW.value - thinkingBtnW) * tp).dp
+val panelX = (thinkingBtnX * (1f - tp)).dp
+Surface(
+shape = RoundedCornerShape((16f + 4f * tp).dp),
+color = colors.backgroundCard,
+modifier = Modifier
+.align(Alignment.BottomStart)
+.offset(x = panelX)
+.width(panelW)
+.height(bottomAreaH)
+.graphicsLayer {
+alpha = (0.35f + 0.65f * tp).coerceIn(0f, 1f)
+}
+) {
+Column(
+modifier = Modifier
+.fillMaxWidth()
+.wrapContentHeight(unbounded = true)
+.onSizeChanged {
+if (tp > 0.5f) thinkingPanelH = it.height / density.density
+}
+.padding(horizontal = 14.dp, vertical = 10.dp)
+.graphicsLayer {
+alpha = ((tp - 0.3f) / 0.7f).coerceIn(0f, 1f)
+}
+) {
+Row(
+verticalAlignment = Alignment.CenterVertically,
+modifier = Modifier
+.clip(RoundedCornerShape(12.dp))
+.iosClickable(RoundedCornerShape(12.dp)) { showThinkingPanel = false }
+.padding(vertical = 2.dp)
+) {
+Column(
+modifier = Modifier
+.weight(1f)
+.padding(end = 8.dp)
+) {
+Text(text = "展示思考内容", fontSize = 14.sp, color = colors.textPrimary)
+Text(
+text = "默认关闭，不打扰角色扮演氛围",
+fontSize = 12.sp,
+color = colors.textHint,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis
+)
+}
+Switch(
+checked = settings.showThinking,
+onCheckedChange = { if (showThinkingPanel) onUpdateShowThinking(it) },
+colors = SwitchDefaults.colors(
+checkedThumbColor = Color.White,
+checkedTrackColor = colors.primary,
+uncheckedThumbColor = colors.textHint,
+uncheckedTrackColor = colors.surfaceVariant,
+uncheckedBorderColor = Color.Transparent
+)
+)
+Spacer(modifier = Modifier.width(2.dp))
+Icon(
+imageVector = Icons.Default.KeyboardArrowDown,
+contentDescription = "收起思考等级",
+tint = colors.textSecondary,
+modifier = Modifier.size(20.dp)
+)
+}
+Spacer(modifier = Modifier.height(4.dp))
+ThinkingSlider(
+level = ThinkingLevel.fromIndex(settings.thinkingLevel),
+onLevelChange = { onUpdateThinkingLevel(it.ordinal) }
+)
+}
+if (!showThinkingPanel) {
+// 收起动画期间挡住思考框触摸，避免误触开关/滑块
+Box(
+modifier = Modifier
+.matchParentSize()
+.clickable(
+indication = null,
+interactionSource = remember { MutableInteractionSource() }
+) {}
+)
 }
 }
 }
@@ -2004,7 +2334,7 @@ File(context.filesDir, "chat_images/$name").delete()
 
 /** 思考过程展示（可折叠）；showThinking 关闭时不渲染，默认不打扰氛围 */
 @Composable
-private fun ReasoningBlock(reasoning: String, initiallyExpanded: Boolean) {
+private fun ReasoningBlock(reasoning: String, initiallyExpanded: Boolean, hardReturned: Boolean = false) {
 val colors = BaoziTheme.colors
 var expanded by remember(reasoning.length / 200) { mutableStateOf(initiallyExpanded) }
 Column(
@@ -2020,12 +2350,20 @@ modifier = Modifier
 .clickable { expanded = !expanded },
 verticalAlignment = Alignment.CenterVertically
 ) {
+Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
 Text(
 text = "思考过程",
 fontSize = 12.sp,
-color = colors.textHint,
-modifier = Modifier.weight(1f)
+color = colors.textHint
 )
+if (hardReturned) {
+Text(
+text = "（平台硬返回）",
+fontSize = 11.sp,
+color = colors.textHint
+)
+}
+}
 Icon(
 imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
 contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
@@ -2238,13 +2576,12 @@ content: String,
 reasoning: String,
 searchingNote: String?,
 sources: List<String> = emptyList(),
-showThinking: Boolean
+showThinking: Boolean,
+thinkingOff: Boolean = false
 ) {
 val colors = BaoziTheme.colors
 Column(
-modifier = Modifier
-.fillMaxWidth()
-.animateContentSize(BanyuMotion.SizeSpring)
+modifier = Modifier.fillMaxWidth()
 ) {
 if (searchingNote != null) {
 Text(
@@ -2258,7 +2595,8 @@ SearchSourcesHeader(sources)
 Spacer(modifier = Modifier.height(4.dp))
 }
 if (showThinking && reasoning.isNotBlank()) {
-ReasoningBlock(reasoning = reasoning, initiallyExpanded = true)
+// Off 档平台硬返回思维链：照常展示，标题旁注明（平台硬返回）
+ReasoningBlock(reasoning = reasoning, initiallyExpanded = true, hardReturned = thinkingOff)
 Spacer(modifier = Modifier.height(6.dp))
 }
 if (content.isNotBlank()) {
@@ -2337,7 +2675,8 @@ SearchSourcesHeader(msg.sources)
 Spacer(modifier = Modifier.height(4.dp))
 }
 if (showThinking && !msg.reasoning.isNullOrBlank()) {
-ReasoningBlock(reasoning = msg.reasoning, initiallyExpanded = false)
+// 与流式态一致保持展开，避免输出完高度塌陷跳变；Off 硬返回带标记
+ReasoningBlock(reasoning = msg.reasoning, initiallyExpanded = true, hardReturned = msg.thinkingIgnored)
 Spacer(modifier = Modifier.height(6.dp))
 }
 Text(
@@ -2351,6 +2690,14 @@ modifier = Modifier
 if (msg.sources.isNotEmpty()) {
 CitationChips(msg.content, msg.sources)
 }
+if (msg.feedback != 0) {
+Text(
+text = if (msg.feedback > 0) "已喜欢" else "已不喜欢",
+fontSize = 11.sp,
+color = if (msg.feedback > 0) colors.primary else colors.textHint,
+modifier = Modifier.padding(top = 4.dp)
+)
+}
 }
 }
 else -> {
@@ -2363,6 +2710,313 @@ modifier = Modifier
 .fillMaxWidth()
 .padding(vertical = 2.dp)
 )
+}
+}
+}
+
+/** 长按菜单小图标（线条风，Canvas 手绘，避免引入图标扩展包） */
+@Composable
+private fun MenuGlyph(kind: String, tint: Color) {
+Canvas(modifier = Modifier.size(22.dp)) {
+val s = size.minDimension
+val stroke = Stroke(width = s * 0.075f, cap = StrokeCap.Round)
+when (kind) {
+"copy" -> {
+drawRoundRect(
+color = tint,
+topLeft = Offset(s * 0.34f, s * 0.14f),
+size = Size(s * 0.52f, s * 0.52f),
+cornerRadius = CornerRadius(s * 0.10f),
+style = stroke
+)
+drawRoundRect(
+color = tint,
+topLeft = Offset(s * 0.14f, s * 0.34f),
+size = Size(s * 0.52f, s * 0.52f),
+cornerRadius = CornerRadius(s * 0.10f),
+style = stroke
+)
+}
+"select" -> {
+drawLine(tint, Offset(s * 0.28f, s * 0.16f), Offset(s * 0.72f, s * 0.16f), s * 0.075f, StrokeCap.Round)
+drawLine(tint, Offset(s * 0.28f, s * 0.84f), Offset(s * 0.72f, s * 0.84f), s * 0.075f, StrokeCap.Round)
+drawLine(tint, Offset(s * 0.50f, s * 0.16f), Offset(s * 0.50f, s * 0.84f), s * 0.075f, StrokeCap.Round)
+}
+"like", "dislike" -> {
+val flip = if (kind == "like") 1f else -1f
+val cy = s * 0.5f
+val path = Path().apply {
+moveTo(s * 0.30f, cy + flip * s * 0.30f)
+lineTo(s * 0.30f, cy - flip * s * 0.02f)
+lineTo(s * 0.48f, cy - flip * s * 0.34f)
+quadraticBezierTo(s * 0.62f, cy - flip * s * 0.36f, s * 0.58f, cy - flip * s * 0.10f)
+lineTo(s * 0.82f, cy - flip * s * 0.10f)
+quadraticBezierTo(s * 0.90f, cy - flip * s * 0.08f, s * 0.86f, cy + flip * s * 0.08f)
+lineTo(s * 0.80f, cy + flip * s * 0.30f)
+close()
+}
+drawPath(path, tint, style = stroke)
+drawLine(
+tint,
+Offset(s * 0.16f, cy + flip * s * 0.30f),
+Offset(s * 0.16f, cy - flip * s * 0.02f),
+s * 0.075f, StrokeCap.Round
+)
+}
+"usage" -> {
+drawOval(
+color = tint,
+topLeft = Offset(s * 0.16f, s * 0.12f),
+size = Size(s * 0.68f, s * 0.26f),
+style = stroke
+)
+drawLine(tint, Offset(s * 0.16f, s * 0.25f), Offset(s * 0.16f, s * 0.75f), s * 0.075f, StrokeCap.Round)
+drawLine(tint, Offset(s * 0.84f, s * 0.25f), Offset(s * 0.84f, s * 0.75f), s * 0.075f, StrokeCap.Round)
+drawArc(
+color = tint,
+startAngle = 0f,
+sweepAngle = 180f,
+useCenter = false,
+topLeft = Offset(s * 0.16f, s * 0.37f),
+size = Size(s * 0.68f, s * 0.26f),
+style = stroke
+)
+drawArc(
+color = tint,
+startAngle = 0f,
+sweepAngle = 180f,
+useCenter = false,
+topLeft = Offset(s * 0.16f, s * 0.62f),
+size = Size(s * 0.68f, s * 0.26f),
+style = stroke
+)
+}
+}
+}
+}
+
+/**
+ * 长按消息菜单：仿 DeepSeek 深灰圆角卡，图标+文字行、行间分隔线。
+ * 用户消息：复制 / 选择文本 / 修改；模型消息：复制 / 选择文本 / 重新生成 / 喜欢 / 不喜欢 / 本轮用量。
+ */
+@Composable
+private fun MessageMenuDialog(
+isUser: Boolean,
+feedback: Int,
+onDismiss: () -> Unit,
+onCopy: () -> Unit,
+onSelectText: () -> Unit,
+onEdit: () -> Unit,
+onRegenerate: () -> Unit,
+onFeedback: (Int) -> Unit,
+onUsage: () -> Unit
+) {
+val colors = BaoziTheme.colors
+var shown by remember { mutableStateOf(false) }
+LaunchedEffect(Unit) { shown = true }
+val progress by animateFloatAsState(
+targetValue = if (shown) 1f else 0f,
+animationSpec = tween(240, easing = BanyuMotion.EaseOut),
+label = "menuShow"
+)
+Dialog(
+onDismissRequest = onDismiss,
+properties = DialogProperties(usePlatformDefaultWidth = false)
+) {
+Box(
+modifier = Modifier
+.fillMaxSize()
+.clickable(
+indication = null,
+interactionSource = remember { MutableInteractionSource() }
+) { onDismiss() }
+.padding(horizontal = 24.dp),
+contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
+) {
+Surface(
+shape = RoundedCornerShape(20.dp),
+color = if (colors.isDark) Color(0xFF2E2E2E) else Color(0xFFF7F7F9),
+shadowElevation = 12.dp,
+modifier = Modifier
+.width(248.dp)
+.graphicsLayer {
+alpha = progress
+scaleX = 0.92f + 0.08f * progress
+scaleY = 0.92f + 0.08f * progress
+}
+.clickable(
+indication = null,
+interactionSource = remember { MutableInteractionSource() }
+) {}
+) {
+Column {
+val rows: List<Triple<String, String, () -> Unit>> = if (isUser) {
+listOf(
+Triple("copy", "复制", onCopy),
+Triple("select", "选择文本", onSelectText),
+Triple("edit", "修改", onEdit)
+)
+} else {
+listOf(
+Triple("copy", "复制", onCopy),
+Triple("select", "选择文本", onSelectText),
+Triple("regen", "重新生成", onRegenerate),
+Triple("like", "喜欢") { onFeedback(1) },
+Triple("dislike", "不喜欢") { onFeedback(-1) },
+Triple("usage", "本轮用量", onUsage)
+)
+}
+rows.forEachIndexed { i, (kind, label, action) ->
+if (i > 0) {
+Box(
+modifier = Modifier
+.fillMaxWidth()
+.height(1.dp)
+.background(
+if (colors.isDark) Color.White.copy(alpha = 0.08f)
+else Color.Black.copy(alpha = 0.06f)
+)
+)
+}
+val selected = (kind == "like" && feedback == 1) ||
+(kind == "dislike" && feedback == -1)
+Row(
+verticalAlignment = Alignment.CenterVertically,
+modifier = Modifier
+.fillMaxWidth()
+.iosClickable(RoundedCornerShape(0.dp)) { action() }
+.padding(horizontal = 20.dp, vertical = 15.dp)
+) {
+when (kind) {
+"edit" -> Icon(
+imageVector = Icons.Default.Edit,
+contentDescription = null,
+tint = colors.textPrimary,
+modifier = Modifier.size(21.dp)
+)
+"regen" -> Icon(
+imageVector = Icons.Default.Refresh,
+contentDescription = null,
+tint = colors.textPrimary,
+modifier = Modifier.size(21.dp)
+)
+else -> MenuGlyph(
+kind,
+if (selected) colors.primary else colors.textPrimary
+)
+}
+Spacer(modifier = Modifier.width(16.dp))
+Text(
+text = label,
+fontSize = 16.sp,
+color = if (selected) colors.primary else colors.textPrimary,
+modifier = Modifier.weight(1f)
+)
+if (selected) {
+Icon(
+imageVector = Icons.Default.Check,
+contentDescription = "已选",
+tint = colors.primary,
+modifier = Modifier.size(18.dp)
+)
+}
+}
+}
+}
+}
+}
+}
+}
+
+/** 本轮用量小卡：输入 / 输出 / 总 token，估算值注明「约」 */
+@Composable
+private fun UsageDialog(
+usageIn: Int,
+usageOut: Int,
+estimated: Boolean,
+onDismiss: () -> Unit
+) {
+val colors = BaoziTheme.colors
+var shown by remember { mutableStateOf(false) }
+LaunchedEffect(Unit) { shown = true }
+val progress by animateFloatAsState(
+targetValue = if (shown) 1f else 0f,
+animationSpec = tween(240, easing = BanyuMotion.EaseOut),
+label = "usageShow"
+)
+Dialog(
+onDismissRequest = onDismiss,
+properties = DialogProperties(usePlatformDefaultWidth = false)
+) {
+Box(
+modifier = Modifier
+.fillMaxSize()
+.clickable(
+indication = null,
+interactionSource = remember { MutableInteractionSource() }
+) { onDismiss() }
+.padding(horizontal = 40.dp),
+contentAlignment = Alignment.Center
+) {
+Surface(
+shape = RoundedCornerShape(20.dp),
+color = if (colors.isDark) Color(0xFF2E2E2E) else Color(0xFFF7F7F9),
+shadowElevation = 12.dp,
+modifier = Modifier
+.width(280.dp)
+.graphicsLayer {
+alpha = progress
+scaleX = 0.92f + 0.08f * progress
+scaleY = 0.92f + 0.08f * progress
+}
+.clickable(
+indication = null,
+interactionSource = remember { MutableInteractionSource() }
+) {}
+) {
+Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp)) {
+Text(
+text = "本轮用量",
+fontSize = 16.sp,
+fontWeight = FontWeight.SemiBold,
+color = colors.textPrimary
+)
+Spacer(modifier = Modifier.height(14.dp))
+val prefix = if (estimated) "约 " else ""
+listOf(
+"输入" to "$prefix$usageIn tokens",
+"输出" to "$prefix$usageOut tokens",
+"总计" to "$prefix${usageIn + usageOut} tokens"
+).forEach { (label, value) ->
+Row(
+modifier = Modifier
+.fillMaxWidth()
+.padding(vertical = 5.dp),
+verticalAlignment = Alignment.CenterVertically
+) {
+Text(
+text = label,
+fontSize = 14.sp,
+color = colors.textSecondary,
+modifier = Modifier.weight(1f)
+)
+Text(
+text = value,
+fontSize = 14.sp,
+fontWeight = FontWeight.Medium,
+color = colors.textPrimary
+)
+}
+}
+Spacer(modifier = Modifier.height(10.dp))
+Text(
+text = if (estimated) "平台未返回真实用量，以上为本地估算"
+else "平台返回的真实用量",
+fontSize = 11.sp,
+color = colors.textHint
+)
+}
+}
 }
 }
 }
