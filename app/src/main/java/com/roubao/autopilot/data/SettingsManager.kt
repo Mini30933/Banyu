@@ -104,7 +104,10 @@ data class AppSettings(
     val compressionTriggerPercent: Int = 80,  // 对话达到模型上下文的百分之多少时提示压缩
     val compressionKeepPercent: Int = 10,  // 压缩时保留最新百分之多少的原文
     val modelContextLength: Int = 0,  // 手动指定的模型上下文长度（tokens），0 = 自动识别
-    val modelContexts: Map<String, Int> = emptyMap()  // 从平台 /models 接口读到的各模型上下文长度（tokens）
+    val modelContexts: Map<String, Int> = emptyMap(),  // 从平台 /models 接口读到的各模型上下文长度（tokens）
+    val webSearchEnabled: Boolean = false,  // 联网搜索开关（输入框左半边）
+    val thinkingLevel: Int = ThinkingLevel.MEDIUM.ordinal,  // 思考等级滑块档位（ThinkingLevel 序号）
+    val showThinking: Boolean = false  // 是否展示思考内容（默认关，避免打扰角色扮演氛围）
 ) {
     // 便捷属性：获取当前服务商的配置
     val currentConfig: ProviderConfig
@@ -255,7 +258,10 @@ class SettingsManager(context: Context) {
             compressionTriggerPercent = prefs.getInt("compression_trigger_percent", 80),
             compressionKeepPercent = prefs.getInt("compression_keep_percent", 10),
             modelContextLength = prefs.getInt("model_context_length", 0),
-            modelContexts = parseModelContexts(prefs.getString("model_contexts_json", null))
+            modelContexts = parseModelContexts(prefs.getString("model_contexts_json", null)),
+            webSearchEnabled = prefs.getBoolean("web_search_enabled", false),
+            thinkingLevel = prefs.getInt("thinking_level", ThinkingLevel.MEDIUM.ordinal),
+            showThinking = prefs.getBoolean("show_thinking", false)
         )
     }
 
@@ -396,6 +402,21 @@ class SettingsManager(context: Context) {
     fun updateCustomSystemPrompt(prompt: String) {
         prefs.edit().putString("custom_system_prompt", prompt).apply()
         _settings.value = _settings.value.copy(customSystemPrompt = prompt)
+    }
+
+    fun updateWebSearchEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("web_search_enabled", enabled).apply()
+        _settings.value = _settings.value.copy(webSearchEnabled = enabled)
+    }
+
+    fun updateThinkingLevel(level: Int) {
+        prefs.edit().putInt("thinking_level", level).apply()
+        _settings.value = _settings.value.copy(thinkingLevel = level)
+    }
+
+    fun updateShowThinking(show: Boolean) {
+        prefs.edit().putBoolean("show_thinking", show).apply()
+        _settings.value = _settings.value.copy(showThinking = show)
     }
 
     fun updateCompressionModel(model: String) {

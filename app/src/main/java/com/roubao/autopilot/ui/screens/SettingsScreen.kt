@@ -62,7 +62,10 @@ import com.roubao.autopilot.data.ApiProvider
 import com.roubao.autopilot.data.AppSettings
 import com.roubao.autopilot.data.ControlMode
 import com.roubao.autopilot.data.ChatSession
+import com.roubao.autopilot.data.ChatExporter
+import com.roubao.autopilot.data.ChatRepository
 import com.roubao.autopilot.data.DeepSeekImporter
+import com.roubao.autopilot.data.ExportFormat
 import com.roubao.autopilot.data.contextSourceFor
 import com.roubao.autopilot.data.contextTokensFor
 import com.roubao.autopilot.ui.iosClickable
@@ -109,6 +112,7 @@ fun SettingsScreen(
     var showSystemPromptDialog by remember { mutableStateOf(false) }
     var showMemoryDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var showExportAllDialog by remember { mutableStateOf(false) }
     var showCompressionModelDialog by remember { mutableStateOf(false) }
     var showCompressionRatioDialog by remember { mutableStateOf(false) }
     var showContextLengthDialog by remember { mutableStateOf(false) }
@@ -238,7 +242,7 @@ fun SettingsScreen(
         item {
             SettingsItem(
                 icon = Icons.Default.Info,
-                title = "系统提示词",
+                title = "角色设定（系统提示词）",
                 subtitle = if (settings.customSystemPrompt.isBlank()) "使用默认提示词" else "已自定义",
                 onClick = { showSystemPromptDialog = true }
             )
@@ -261,6 +265,16 @@ fun SettingsScreen(
                 title = "导入聊天记录",
                 subtitle = "导入 DeepSeek 导出的数据包，接着原来的对话继续聊",
                 onClick = { showImportDialog = true }
+            )
+        }
+
+        // 导出全部聊天记录（Markdown / JSON / DeepSeek 格式）
+        item {
+            SettingsItem(
+                icon = Icons.Default.AddCircle,
+                title = "导出全部聊天记录",
+                subtitle = "把所有对话导出成文件保存或分享",
+                onClick = { showExportAllDialog = true }
             )
         }
 
@@ -715,6 +729,70 @@ fun SettingsScreen(
     if (showImportDialog) {
         ImportChatDialog(
             onDismiss = { showImportDialog = false }
+        )
+    }
+
+    // 导出全部聊天记录：选格式后走系统分享
+    if (showExportAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportAllDialog = false },
+            containerColor = colors.backgroundCard,
+            title = { Text("导出全部聊天记录", color = colors.textPrimary) },
+            text = {
+                Column {
+                    Text(
+                        "选择导出格式，生成后通过系统分享保存或发送。",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ExportFormat.values().forEach { format ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    val sessions = ChatRepository(context).loadSessions()
+                                    if (sessions.isEmpty()) {
+                                        android.widget.Toast.makeText(
+                                            context, "还没有聊天记录可导出",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        ChatExporter.share(
+                                            context, sessions, format, "伴语聊天记录"
+                                        )
+                                    }
+                                    showExportAllDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = format.label,
+                                fontSize = 15.sp,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = when (format) {
+                                    ExportFormat.MARKDOWN -> "直接阅读"
+                                    ExportFormat.JSON -> "通用数据"
+                                    ExportFormat.DEEPSEEK -> "可再导回伴语"
+                                },
+                                fontSize = 12.sp,
+                                color = colors.textHint
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showExportAllDialog = false }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            }
         )
     }
 

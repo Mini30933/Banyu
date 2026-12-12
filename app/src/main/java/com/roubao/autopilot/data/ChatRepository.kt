@@ -14,7 +14,11 @@ data class ChatMessage(
     val content: String,
     val timestamp: Long = System.currentTimeMillis(),
     /** 用户随消息发送的图片：应用私有目录 chat_images/ 下的文件名，无图片为 null */
-    val image: String? = null
+    val image: String? = null,
+    /** 助手消息的思考过程（模型返回时保存；是否展示由设置开关决定，默认不展示） */
+    val reasoning: String? = null,
+    /** 联网搜索来源列表，每条为 "标题|链接" */
+    val sources: List<String> = emptyList()
 )
 
 /**
@@ -104,7 +108,11 @@ class ChatRepository(context: Context) {
                         role = m.optString("role", "user"),
                         content = m.optString("content", ""),
                         timestamp = m.optLong("ts", 0L),
-                        image = m.optString("img").ifBlank { null }
+                        image = m.optString("img").ifBlank { null },
+                        reasoning = m.optString("reasoning").ifBlank { null },
+                        sources = m.optJSONArray("sources")?.let { arr ->
+                            (0 until arr.length()).map { arr.optString(it) }
+                        } ?: emptyList()
                     )
                 )
             }
@@ -134,6 +142,8 @@ class ChatRepository(context: Context) {
                     put("content", msg.content)
                     put("ts", msg.timestamp)
                     msg.image?.let { put("img", it) }
+                    msg.reasoning?.let { put("reasoning", it) }
+                    if (msg.sources.isNotEmpty()) put("sources", JSONArray(msg.sources))
                 })
             }
             array.put(JSONObject().apply {

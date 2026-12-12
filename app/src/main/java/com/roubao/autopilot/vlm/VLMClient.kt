@@ -12,6 +12,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import com.roubao.autopilot.data.ThinkingLevel
+import com.roubao.autopilot.data.applyThinkingParams
 import java.io.ByteArrayOutputStream
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -68,6 +70,9 @@ class VLMClient(
 
     companion object {
         private const val MAX_RETRIES = 3
+
+        // 已确认不支持思考参数的模型（进程内缓存，避免每条消息先失败一次）
+        val unsupportedThinkingModels = mutableSetOf<String>()
         private const val RETRY_DELAY_MS = 1000L
 
         /** 规范化 URL：自动添加 https:// 前缀，移除末尾斜杠 */
@@ -405,14 +410,249 @@ class VLMClient(
      * Bitmap 转 Base64 URL (只压缩质量，不压缩分辨率)
      * 保持原始分辨率以确保坐标准确
      */
+    /** 模型发起的一次工具调用（联网搜索用） */
+    data class ToolCall(val id: String, val name: String, val arguments: String)
+
+    /** 流式对话的完整结果：正文 + 思考过程 + 工具调用 */
+    data class StreamOutcome(
+        val content: String,
+        val reasoning: String,
+        val toolCalls: List<ToolCall>
+    )
+
+    /** 平台/模型不支持工具调用时抛出，调用方改走「一轮判断」兜底 */
+    class ToolUnsupportedException(message: String) : Exception(message)
+
+
+    /**
+     * 流式多轮对话（角色扮演聊天用）：SSE 边生成边回调。
+     * @param thinkingLevel 思考等级（null = 不传思考参数，保持平台默认）
+     * @param tools 工具定义（联网搜索的 web_search）；模型不支持工具时抛 ToolUnsupportedException
+     * @param onDelta 每收到一段增量回调 (思考增量, 正文增量)，在 IO 线程调用
+     *
+     * 兼容降级：思考参数被拒 → 去掉思考参数重试并记住该模型；温度被拒 → 去掉温度重试。
+     */
+    suspend fun chatCompletionStream(
+        messagesJson: JSONArray,
+        temperature: Double = 0.8,
+        thinkingLevel: ThinkingLevel? = null,
+        tools: JSONArray? = null,
+        onDelta: (reasoningDelta: String, contentDelta: String) -> Unit = { _, _ -> }
+    ): Result<StreamOutcome> = withContext(Dispatchers.IO) {
+        var includeThinking = thinkingLevel != null && model !in unsupportedThinkingModels
+        var includeTemperature = true
+        var lastException: Exception? = null
+
+        // 最多尝试：原样 → 去思考 → 去温度（组合降级），网络错误不重试流（避免重复输出）
+        for (attempt in 1..3) {
+            val requestBody = JSONObject().apply {
+                put("model", model)
+                put("messages", messagesJson)
+                put("max_tokens", 8192)
+                if (includeTemperature) put("temperature", temperature)
+                put("stream", true)
+                if (tools != null) {
+                    put("tools", tools)
+                    put("tool_choice", "auto")
+                }
+                if (includeThinking && thinkingLevel != null) {
+                    applyThinkingParams(this, model, thinkingLevel)
+                }
+            }
+            val request = Request.Builder()
+                .url("$baseUrl/chat/completions")
+                .apply {
+                    if (apiKey.isNotBlank()) addHeader("Authorization", "Bearer $apiKey")
+                }
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "text/event-stream")
+                .post(requestBody.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            try {
+                val outcome = executeStream(request, onDelta)
+                return@withContext Result.success(outcome)
+            } catch (e: StreamHttpException) {
+                lastException = e
+                val bodyLower = e.body.lowercase()
+                val toolProblem = tools != null &&
+                    (bodyLower.contains("tool") || bodyLower.contains("function"))
+                val temperatureProblem = includeTemperature && bodyLower.contains("temperature")
+                when {
+                    // 先怀疑思考参数（很多平台报错含糊），去掉重试，工具还在
+                    includeThinking -> {
+                        includeThinking = false
+                        unsupportedThinkingModels.add(model)
+                        continue
+                    }
+                    temperatureProblem -> {
+                        includeTemperature = false
+                        continue
+                    }
+                    toolProblem -> return@withContext Result.failure(
+                        ToolUnsupportedException(friendlyApiError(e.code, e.body))
+                    )
+                    else -> return@withContext Result.failure(
+                        Exception(friendlyApiError(e.code, e.body))
+                    )
+                }
+            } catch (e: Exception) {
+                return@withContext Result.failure(e)
+            }
+        }
+        Result.failure(lastException ?: Exception("Unknown error"))
+    }
+
+    private class StreamHttpException(val code: Int, val body: String) :
+        Exception("HTTP $code")
+
+    /** 执行一次流式请求并解析 SSE；HTTP 非 2xx 抛 StreamHttpException 供上层降级 */
+    private fun executeStream(
+        request: Request,
+        onDelta: (String, String) -> Unit
+    ): StreamOutcome {
+        val streamClient = client.newBuilder()
+            .readTimeout(300, TimeUnit.SECONDS)
+            .build()
+        streamClient.newCall(request).execute().use { response ->
+            val body = response.body ?: throw Exception("接口返回为空")
+            if (!response.isSuccessful) {
+                throw StreamHttpException(response.code, body.string())
+            }
+            val contentType = response.header("Content-Type") ?: ""
+            if (!contentType.contains("event-stream")) {
+                // 平台忽略了 stream 直接返回完整 JSON
+                val text = body.string()
+                val json = try {
+                    JSONObject(text)
+                } catch (e: Exception) {
+                    throw ApiResponseException("接口返回的不是有效 JSON: ${text.take(200)}")
+                }
+                val error = json.optJSONObject("error")
+                if (error != null) {
+                    throw ApiResponseException(
+                        "接口返回错误: ${error.optString("message").ifBlank { error.toString() }}"
+                    )
+                }
+                val message = json.optJSONArray("choices")?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?: throw ApiResponseException("接口没有返回正常回复")
+                val content = message.optString("content")
+                val reasoning = message.optString("reasoning_content")
+                    .ifBlank { message.optString("reasoning") }
+                val calls = parseToolCalls(message.optJSONArray("tool_calls"))
+                if (reasoning.isNotEmpty()) onDelta(reasoning, "")
+                if (content.isNotEmpty()) onDelta("", content)
+                return StreamOutcome(content, reasoning, calls)
+            }
+
+            val contentSb = StringBuilder()
+            val reasoningSb = StringBuilder()
+            // 工具调用分片按 index 累积：id / name / arguments
+            val toolIds = mutableMapOf<Int, String>()
+            val toolNames = mutableMapOf<Int, String>()
+            val toolArgs = mutableMapOf<Int, StringBuilder>()
+
+            val source = body.source()
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val data = trimmed.removePrefix("data:").trim()
+                if (data == "[DONE]") break
+                if (data.isEmpty()) continue
+                val json = try {
+                    JSONObject(data)
+                } catch (e: Exception) {
+                    continue
+                }
+                val error = json.optJSONObject("error")
+                if (error != null) {
+                    throw ApiResponseException(
+                        "接口返回错误: ${error.optString("message").ifBlank { error.toString() }}"
+                    )
+                }
+                val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                val delta = choice.optJSONObject("delta")
+                    ?: choice.optJSONObject("message") ?: continue
+                val reasoningDelta = delta.optString("reasoning_content")
+                    .ifBlank { delta.optString("reasoning") }
+                val contentDelta = delta.optString("content")
+                if (reasoningDelta.isNotEmpty()) {
+                    reasoningSb.append(reasoningDelta)
+                    onDelta(reasoningDelta, "")
+                }
+                if (contentDelta.isNotEmpty()) {
+                    contentSb.append(contentDelta)
+                    onDelta("", contentDelta)
+                }
+                val toolDeltas = delta.optJSONArray("tool_calls")
+                if (toolDeltas != null) {
+                    for (i in 0 until toolDeltas.length()) {
+                        val tc = toolDeltas.optJSONObject(i) ?: continue
+                        val index = tc.optInt("index", i)
+                        tc.optString("id").takeIf { it.isNotEmpty() }
+                            ?.let { toolIds[index] = it }
+                        val fn = tc.optJSONObject("function")
+                        if (fn != null) {
+                            fn.optString("name").takeIf { it.isNotEmpty() }
+                                ?.let { toolNames[index] = it }
+                            val argPiece = fn.optString("arguments")
+                            if (argPiece.isNotEmpty()) {
+                                toolArgs.getOrPut(index) { StringBuilder() }.append(argPiece)
+                            }
+                        }
+                    }
+                }
+            }
+            val calls = toolNames.keys.sorted().map { index ->
+                ToolCall(
+                    id = toolIds[index] ?: "call_$index",
+                    name = toolNames[index] ?: "",
+                    arguments = toolArgs[index]?.toString() ?: ""
+                )
+            }.filter { it.name.isNotEmpty() }
+            var content = contentSb.toString()
+            val reasoning = reasoningSb.toString()
+            // 部分推理模型正文为空、内容全在 reasoning 里（且没调工具）：把 reasoning 当正文
+            if (content.isBlank() && reasoning.isNotBlank() && calls.isEmpty()) {
+                content = reasoning
+            }
+            if (content.isBlank() && calls.isEmpty()) {
+                throw ApiResponseException("接口回复内容为空")
+            }
+            return StreamOutcome(content, reasoning, calls)
+        }
+    }
+
+    private fun parseToolCalls(array: JSONArray?): List<ToolCall> {
+        if (array == null) return emptyList()
+        val calls = mutableListOf<ToolCall>()
+        for (i in 0 until array.length()) {
+            val tc = array.optJSONObject(i) ?: continue
+            val fn = tc.optJSONObject("function") ?: continue
+            val name = fn.optString("name")
+            if (name.isEmpty()) continue
+            calls.add(
+                ToolCall(
+                    id = tc.optString("id").ifBlank { "call_$i" },
+                    name = name,
+                    arguments = fn.optString("arguments")
+                )
+            )
+        }
+        return calls
+    }
+
     /**
      * 多轮对话补全（角色扮演聊天用）：直接传入完整的 messages JSON，可指定温度
      */
     suspend fun chatCompletion(
         messagesJson: JSONArray,
-        temperature: Double = 0.8
+        temperature: Double = 0.8,
+        thinkingLevel: ThinkingLevel? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         var lastException: Exception? = null
+        var includeThinking = thinkingLevel != null && model !in unsupportedThinkingModels
 
         for (attempt in 1..MAX_RETRIES) {
             try {
@@ -421,6 +661,9 @@ class VLMClient(
                     put("messages", messagesJson)
                     put("max_tokens", 8192)
                     put("temperature", temperature)
+                    if (includeThinking && thinkingLevel != null) {
+                        applyThinkingParams(this, model, thinkingLevel)
+                    }
                 }
 
                 val request = Request.Builder()
@@ -441,6 +684,11 @@ class VLMClient(
                     return@withContext Result.success(extractContent(responseBody))
                 } else {
                     lastException = Exception(friendlyApiError(response.code, responseBody))
+                    // 思考参数被拒：去掉后重试，并记住该模型不支持
+                    if (includeThinking) {
+                        includeThinking = false
+                        unsupportedThinkingModels.add(model)
+                    }
                 }
             } catch (e: Exception) {
                 lastException = e

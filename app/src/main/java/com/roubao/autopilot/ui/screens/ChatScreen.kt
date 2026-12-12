@@ -1,6 +1,11 @@
 package com.roubao.autopilot.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,7 +13,12 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -27,6 +37,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
@@ -46,11 +57,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roubao.autopilot.data.AppSettings
+import com.roubao.autopilot.data.BingSearch
+import com.roubao.autopilot.data.ChatExporter
+import com.roubao.autopilot.data.ExportFormat
+import com.roubao.autopilot.data.SearchResult
+import com.roubao.autopilot.data.ThinkingLevel
 import com.roubao.autopilot.data.ChatMessage
 import com.roubao.autopilot.data.ChatRepository
 import com.roubao.autopilot.data.ChatSession
 import com.roubao.autopilot.data.contextTokensFor
 import com.roubao.autopilot.ui.BanyuMotion
+import com.roubao.autopilot.ui.ThinkingSlider
+import com.roubao.autopilot.ui.iosClickable
 import com.roubao.autopilot.ui.LaunchTargets
 import com.roubao.autopilot.ui.enterOnce
 import com.roubao.autopilot.ui.iosPressScale
@@ -84,6 +102,10 @@ private const val CONTROL_ADDENDUM = "你还可以替用户操控这部手机（
 "@@CONTROL@@ 后面紧跟一条具体明确的操作指令，例如「@@CONTROL@@ 打开微信，给妈妈发一条消息说今晚回家吃饭」。" +
 "不需要操控时绝不要输出这个标记，也不要向用户解释或提及这个标记。"
 
+private const val SEARCH_ADDENDUM = "你可以使用 web_search 工具联网搜索（必应）。" +
+"当用户的问题涉及最新信息、实时数据、近期事件，或你不确定事实是否过时时，先调用 web_search 搜索再回答；" +
+"日常闲聊、角色扮演、情感交流不需要搜索，直接回复。搜索后请基于结果回答，不要编造来源。"
+
 private const val DEFAULT_PERSONA = "你是一个亲切自然的聊天伙伴，正在和用户进行角色扮演对话。" +
 "保持角色一致，回复自然口语化，不要说自己是 AI，也不要提及系统提示。"
 
@@ -116,7 +138,10 @@ else -> "更早"
 fun ChatScreen(
 settings: AppSettings,
 onControlRequest: (instruction: String, onResult: (Boolean, String) -> Unit) -> Unit,
-onOpenSettings: () -> Unit
+onOpenSettings: () -> Unit,
+onUpdateWebSearchEnabled: (Boolean) -> Unit = {},
+onUpdateThinkingLevel: (Int) -> Unit = {},
+onUpdateShowThinking: (Boolean) -> Unit = {}
 ) {
 val colors = BaoziTheme.colors
 val context = LocalContext.current
@@ -147,6 +172,11 @@ var compressNote by remember { mutableStateOf<String?>(null)}
 var compressBypass by remember { mutableStateOf(false)}
 var inputText by remember { mutableStateOf("")}
 var isSending by remember { mutableStateOf(false)}
+var showThinkingPanel by remember { mutableStateOf(false)}
+// 流式输出的中间状态（边生成边显示，完成后落成正式消息）
+var streamingContent by remember { mutableStateOf("")}
+var streamingReasoning by remember { mutableStateOf("")}
+var searchingNote by remember { mutableStateOf<String?>(null)}
 var pendingImage by remember { mutableStateOf<String?>(null)}
 val listState = rememberLazyListState()
 val scope = rememberCoroutineScope()
@@ -268,12 +298,16 @@ baseUrl = settings.baseUrl.ifBlank { "https://dashscope.aliyuncs.com/compatible-
 model = settings.model.ifBlank { "qwen3-vl-plus"}
 )
 
-fun buildMessagesJson(): JSONArray {
+fun buildMessagesJson(withSearchHint: Boolean = false): JSONArray {
 val array = JSONArray()
 val system = buildString {
 append(settings.customSystemPrompt.ifBlank { DEFAULT_PERSONA})
 append("\n\n")
 append(CONTROL_ADDENDUM)
+if (withSearchHint) {
+append("\n\n")
+append(SEARCH_ADDENDUM)
+}
 if (summary.isNotBlank()) {
 append("\n\n\n")
 append(summary)
@@ -501,10 +535,185 @@ compressing = false
 }
 }
 
+// 联网搜索工具定义（OpenAI 兼容 function calling）
+fun webSearchToolJson(): JSONArray = JSONArray().put(JSONObject().apply {
+put("type", "function")
+put("function", JSONObject().apply {
+put("name", "web_search")
+put("description", "联网搜索最新信息（必应）。涉及实时数据、近期事件、最新资讯或不确定的事实时调用；闲聊不需要。")
+put("parameters", JSONObject().apply {
+put("type", "object")
+put("properties", JSONObject().apply {
+put("query", JSONObject().apply {
+put("type", "string")
+put("description", "搜索关键词")
+})
+})
+put("required", JSONArray().put("query"))
+})
+})
+})
+
+fun searchResultsText(query: String, results: List<SearchResult>): String = buildString {
+append("联网搜索「").append(query).append("」的结果如下，请基于这些结果回答用户，并自然地提及信息来源，不要编造：\n")
+results.forEachIndexed { i, r ->
+append("\n[").append(i + 1).append("] ").append(r.title)
+append("\n").append(r.snippet)
+append("\n链接：").append(r.url).append("\n")
+}
+}
+
+// 流式请求一轮：增量实时写入 streaming 状态（节流刷新，避免逐字重组）
+suspend fun streamOnce(
+client: VLMClient,
+messagesJson: JSONArray,
+tools: JSONArray?
+): Result<VLMClient.StreamOutcome> {
+var lastFlush = 0L
+val contentBuf = StringBuilder(streamingContent)
+val reasoningBuf = StringBuilder(streamingReasoning)
+fun flush(force: Boolean) {
+val now = System.currentTimeMillis()
+if (force || now - lastFlush >= 60) {
+lastFlush = now
+streamingContent = contentBuf.toString()
+streamingReasoning = reasoningBuf.toString()
+}
+}
+val result = client.chatCompletionStream(
+messagesJson,
+thinkingLevel = ThinkingLevel.fromIndex(settings.thinkingLevel),
+tools = tools
+) { reasoningDelta, contentDelta ->
+reasoningBuf.append(reasoningDelta)
+contentBuf.append(contentDelta)
+flush(false)
+}
+flush(true)
+return result
+}
+
+/**
+* 不支持工具调用时的兜底：先让模型判断要不要搜（输出 JSON），
+* 要搜就查必应、把结果注入上下文，再流式生成正式回复。
+*/
+suspend fun replyWithJudgedSearch(
+client: VLMClient
+): Pair<Result<VLMClient.StreamOutcome>, List<String>> {
+val lastUser = messages.lastOrNull { it.role == "user" }?.content ?: ""
+val judgePrompt = "判断下面这条用户消息是否需要联网搜索最新信息才能准确回答。" +
+"涉及实时数据、近期事件、最新资讯、价格天气等时效信息，或你不确定的事实 → 需要；" +
+"闲聊、角色扮演、情感交流、常识 → 不需要。" +
+"只输出一行 JSON，不要解释：{\"search\": true 或 false, \"query\": \"搜索关键词（不需要时留空）\"}\n\n用户消息：$lastUser"
+val judge = client.chatCompletion(
+JSONArray().put(JSONObject().apply {
+put("role", "user")
+put("content", judgePrompt)
+}),
+temperature = 0.0,
+thinkingLevel = ThinkingLevel.OFF
+).getOrNull()
+var query: String? = null
+if (judge != null) {
+try {
+val jsonText = judge.substring(judge.indexOf('{'), judge.lastIndexOf('}') + 1)
+val obj = JSONObject(jsonText)
+if (obj.optBoolean("search", false)) {
+query = obj.optString("query").ifBlank { lastUser }
+}
+} catch (e: Exception) {
+// 判断解析失败就当不需要搜，直接正常回复
+}
+}
+if (query.isNullOrBlank()) {
+return streamOnce(client, buildMessagesJson(), null) to emptyList()
+}
+searchingNote = "正在联网搜索「$query」…"
+val results = try {
+BingSearch.search(query)
+} catch (e: Exception) {
+searchingNote = null
+messages = messages + ChatMessage("system", "（${e.message}，先按已有知识回答）")
+persist()
+return streamOnce(client, buildMessagesJson(), null) to emptyList()
+}
+searchingNote = null
+val withResults = buildMessagesJson()
+withResults.put(JSONObject().apply {
+put("role", "system")
+put("content", searchResultsText(query, results))
+})
+val sources = results.map { "${it.title}|${it.url}" }
+return streamOnce(client, withResults, null) to sources
+}
+
+/** 生成一轮回复：按联网搜索开关决定路径，返回 (结果, 来源列表) */
+suspend fun generateReply(
+client: VLMClient
+): Pair<Result<VLMClient.StreamOutcome>, List<String>> {
+if (!settings.webSearchEnabled) {
+return streamOnce(client, buildMessagesJson(), null) to emptyList()
+}
+val first = streamOnce(client, buildMessagesJson(withSearchHint = true), webSearchToolJson())
+val outcome = first.getOrNull()
+if (outcome == null) {
+val error = first.exceptionOrNull()
+if (error is VLMClient.ToolUnsupportedException) {
+// 模型不支持工具调用：清掉刚才的半截流式内容，改走判断兜底
+streamingContent = ""
+streamingReasoning = ""
+return replyWithJudgedSearch(client)
+}
+return first to emptyList()
+}
+val call = outcome.toolCalls.firstOrNull { it.name == "web_search" }
+?: return first to emptyList()
+// 模型决定搜索：执行必应搜索，把结果以 tool 消息回喂，再流式生成正式回复
+val query = try {
+JSONObject(call.arguments).optString("query")
+} catch (e: Exception) {
+""
+}.ifBlank { messages.lastOrNull { it.role == "user" }?.content ?: "" }
+searchingNote = "正在联网搜索「$query」…"
+var sources = emptyList<String>()
+val toolContent = try {
+val results = BingSearch.search(query)
+sources = results.map { "${it.title}|${it.url}" }
+searchResultsText(query, results)
+} catch (e: Exception) {
+"联网搜索失败（${e.message}）。请直接基于已有知识回答，并自然地说明没能查到最新信息。"
+}
+searchingNote = null
+streamingContent = ""
+streamingReasoning = ""
+val followUp = buildMessagesJson(withSearchHint = true)
+followUp.put(JSONObject().apply {
+put("role", "assistant")
+put("content", outcome.content.ifBlank { JSONObject.NULL })
+put("tool_calls", JSONArray().put(JSONObject().apply {
+put("id", call.id)
+put("type", "function")
+put("function", JSONObject().apply {
+put("name", call.name)
+put("arguments", call.arguments)
+})
+}))
+})
+followUp.put(JSONObject().apply {
+put("role", "tool")
+put("tool_call_id", call.id)
+put("content", toolContent)
+})
+return streamOnce(client, followUp, null) to sources
+}
+
 suspend fun requestReply(client: VLMClient, allowControl: Boolean) {
-val result = client.chatCompletion(buildMessagesJson())
-result.onSuccess { raw ->
-var text = raw.trim()
+streamingContent = ""
+streamingReasoning = ""
+searchingNote = null
+val (result, sources) = generateReply(client)
+result.onSuccess { outcome ->
+var text = outcome.content.trim()
 var control: String? = null
 val idx = text.indexOf(CONTROL_MARKER)
 if (idx >= 0) {
@@ -512,11 +721,17 @@ control = text.substring(idx + CONTROL_MARKER.length)
 .trim().lineSequence().firstOrNull()?.trim()
 text = text.substring(0, idx).trim()
 }
+streamingContent = ""
+streamingReasoning = ""
 if (text.isNotBlank()) {
-messages = messages + ChatMessage("assistant", text)
+messages = messages + ChatMessage(
+"assistant", text,
+reasoning = outcome.reasoning.trim().ifBlank { null },
+sources = sources
+)
 persist()
 }
-if (allowControl &&!control.isNullOrBlank()) {
+if (allowControl && !control.isNullOrBlank()) {
 val instruction = control
 messages = messages + ChatMessage("system", "（正在操控手机：$instruction）")
 persist()
@@ -538,6 +753,9 @@ isSending = false
 }
 }
 }.onFailure { e ->
+streamingContent = ""
+streamingReasoning = ""
+searchingNote = null
 messages = messages + ChatMessage("system", "（回复失败：${e.message}）")
 persist()
 }
@@ -582,6 +800,12 @@ listState.scrollToItem(messages.size - 1)
 }
 }
 
+LaunchedEffect(streamingContent.length / 24, streamingReasoning.length / 24, searchingNote) {
+if (isSending && messages.isNotEmpty()) {
+listState.animateScrollToItem(messages.size)
+}
+}
+
 LaunchedEffect(messages.size, isSending) {
 val count = messages.size + if (isSending) 1 else 0
 if (count > 0 && messages.isNotEmpty()) {
@@ -619,7 +843,7 @@ Column(
 modifier = Modifier
 .fillMaxSize()
 .background(colors.background)
-.imePadding()
+.consumeWindowInsets(WindowInsets.navigationBars)
 ) {
 // 顶栏：侧边栏按钮 + 当前会话标题 + 新建
 Row(
@@ -663,7 +887,10 @@ modifier = Modifier
 .fillMaxWidth(),
 contentAlignment = Alignment.Center
 ) {
-Column(horizontalAlignment = Alignment.CenterHorizontally) {
+Column(
+horizontalAlignment = Alignment.CenterHorizontally,
+modifier = Modifier.padding(horizontal = 32.dp)
+) {
 Text(
 text = "嗨！今天想聊些什么？",
 modifier = Modifier.onGloballyPositioned { LaunchTargets.greeting = it.launchRect() },
@@ -676,7 +903,8 @@ Text(
 text = "在「设置」里填好角色设定，我就是你要的那个角色",
 modifier = Modifier.onGloballyPositioned { LaunchTargets.sub1 = it.launchRect() },
 fontSize = 13.sp,
-color = colors.textHint
+color = colors.textHint,
+textAlign = TextAlign.Center
 )
 Text(
 text = "聊天中让我操作手机，我也会照做",
@@ -710,16 +938,16 @@ modifier = Modifier
 .animateItemPlacement(BanyuMotion.ItemPlacementSpring)
 .enterOnce(seenMessageKeys, "${msg.timestamp}-${msg.role}-${msg.content.hashCode()}", index)
 ) {
-ChatBubble(msg)
+ChatBubble(msg, settings.showThinking)
 }
 }
 if (isSending) {
 item {
-Text(
-text = "正在输入…",
-fontSize = 14.sp,
-color = colors.textHint,
-modifier = Modifier.padding(vertical = 4.dp)
+StreamingBubble(
+content = streamingContent,
+reasoning = streamingReasoning,
+searchingNote = searchingNote,
+showThinking = settings.showThinking
 )
 }
 }
@@ -791,6 +1019,55 @@ Text(text = if (compressing) "压缩中…" else "压缩对话", fontSize = 14.s
 }
 
 // 底部输入区（两行卡片：上面输入、下面功能行，仿 DeepSeek）
+// 输入法避让：ime insets 扣除导航栏（Scaffold 已处理），输入框始终贴在键盘上方
+Column(
+modifier = Modifier
+.fillMaxWidth()
+.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
+) {
+// 思考等级面板：最上面是「展示思考内容」开关（默认关），下面是粒子滑块
+AnimatedVisibility(
+visible = showThinkingPanel,
+enter = expandVertically(BanyuMotion.SizeSpring) + fadeIn(tween(200, easing = BanyuMotion.EaseOut)),
+exit = shrinkVertically(BanyuMotion.SizeSpring) + fadeOut(tween(160))
+) {
+Column(
+modifier = Modifier
+.fillMaxWidth()
+.padding(horizontal = 16.dp)
+.padding(top = 6.dp)
+.clip(RoundedCornerShape(20.dp))
+.background(colors.backgroundInput)
+.padding(horizontal = 16.dp, vertical = 12.dp)
+) {
+Row(verticalAlignment = Alignment.CenterVertically) {
+Column(modifier = Modifier.weight(1f)) {
+Text(text = "展示思考内容", fontSize = 14.sp, color = colors.textPrimary)
+Text(
+text = "默认关闭，不打扰角色扮演氛围",
+fontSize = 12.sp,
+color = colors.textHint
+)
+}
+Switch(
+checked = settings.showThinking,
+onCheckedChange = { onUpdateShowThinking(it) },
+colors = SwitchDefaults.colors(
+checkedThumbColor = Color.White,
+checkedTrackColor = colors.primary,
+uncheckedThumbColor = colors.textHint,
+uncheckedTrackColor = colors.surfaceVariant,
+uncheckedBorderColor = Color.Transparent
+)
+)
+}
+Spacer(modifier = Modifier.height(6.dp))
+ThinkingSlider(
+level = ThinkingLevel.fromIndex(settings.thinkingLevel),
+onLevelChange = { onUpdateThinkingLevel(it.ordinal) }
+)
+}
+}
 Column(
 modifier = Modifier
 .fillMaxWidth()
@@ -860,32 +1137,69 @@ innerTextField()
 Spacer(modifier = Modifier.height(12.dp))
 
 Row(verticalAlignment = Alignment.CenterVertically) {
-// 角色设定快捷入口（点开进设置页）
+// 左半边：联网搜索开关
+val searchOn = settings.webSearchEnabled
 Surface(
 shape = RoundedCornerShape(16.dp),
-color = colors.backgroundCard,
-modifier = Modifier.clickable { onOpenSettings()}
+color = if (searchOn) colors.primary.copy(alpha = 0.18f) else colors.backgroundCard,
+modifier = Modifier
+.weight(1f)
+.iosClickable(RoundedCornerShape(16.dp)) { onUpdateWebSearchEnabled(!searchOn) }
 ) {
 Row(
-modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-verticalAlignment = Alignment.CenterVertically
+modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+verticalAlignment = Alignment.CenterVertically,
+horizontalArrangement = Arrangement.Center
 ) {
 Icon(
-imageVector = Icons.Default.Person,
+imageVector = Icons.Default.Search,
 contentDescription = null,
-tint = colors.textSecondary,
+tint = if (searchOn) colors.primaryLight else colors.textSecondary,
 modifier = Modifier.size(15.dp)
 )
 Spacer(modifier = Modifier.width(5.dp))
 Text(
-text = "角色设定",
+text = "联网搜索",
 fontSize = 13.sp,
-color = colors.textSecondary
+fontWeight = if (searchOn) FontWeight.Bold else FontWeight.Normal,
+color = if (searchOn) colors.primaryLight else colors.textSecondary
 )
 }
 }
 
-Spacer(modifier = Modifier.weight(1f))
+Spacer(modifier = Modifier.width(8.dp))
+
+// 右半边：思考等级（点开粒子滑块面板）
+val levelLabel = ThinkingLevel.fromIndex(settings.thinkingLevel).label
+Surface(
+shape = RoundedCornerShape(16.dp),
+color = if (showThinkingPanel) colors.primary.copy(alpha = 0.18f) else colors.backgroundCard,
+modifier = Modifier
+.weight(1f)
+.iosClickable(RoundedCornerShape(16.dp)) { showThinkingPanel = !showThinkingPanel }
+) {
+Row(
+modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+verticalAlignment = Alignment.CenterVertically,
+horizontalArrangement = Arrangement.Center
+) {
+Text(
+text = "思考 · $levelLabel",
+fontSize = 13.sp,
+fontWeight = if (showThinkingPanel) FontWeight.Bold else FontWeight.Normal,
+color = if (showThinkingPanel) colors.primaryLight else colors.textSecondary
+)
+Spacer(modifier = Modifier.width(3.dp))
+Icon(
+imageVector = if (showThinkingPanel) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+contentDescription = null,
+tint = if (showThinkingPanel) colors.primaryLight else colors.textSecondary,
+modifier = Modifier.size(15.dp)
+)
+}
+}
+
+Spacer(modifier = Modifier.width(4.dp))
 
 IconButton(
 onClick = { imagePicker.launch("image/*") },
@@ -922,6 +1236,7 @@ modifier = Modifier.size(20.dp)
 }
 }
 }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -938,6 +1253,8 @@ onOpenSettings: () -> Unit
 val colors = BaoziTheme.colors
 var query by remember { mutableStateOf("")}
 var menuSession by remember { mutableStateOf<ChatSession?>(null)}
+var exportTarget by remember { mutableStateOf<ChatSession?>(null)}
+val drawerContext = LocalContext.current
 var renameTarget by remember { mutableStateOf<ChatSession?>(null)}
 var renameText by remember { mutableStateOf("")}
 var deleteTarget by remember { mutableStateOf<ChatSession?>(null)}
@@ -1175,6 +1492,16 @@ menuSession = null
 }
 )
 DropdownMenuItem(
+text = { Text("导出对话", color = colors.textPrimary)},
+leadingIcon = {
+Icon(Icons.Default.Share, contentDescription = null, tint = colors.textSecondary)
+},
+onClick = {
+exportTarget = session
+menuSession = null
+}
+)
+DropdownMenuItem(
 text = { Text("多选", color = colors.textPrimary)},
 leadingIcon = {
 Icon(Icons.Default.Check, contentDescription = null, tint = colors.textSecondary)
@@ -1248,6 +1575,62 @@ fontWeight = FontWeight.Bold,
 color = colors.textSecondary
 )
 }
+}
+
+// 导出格式选择（Markdown / JSON / DeepSeek 格式，走系统分享）
+if (exportTarget!= null) {
+AlertDialog(
+onDismissRequest = { exportTarget = null},
+containerColor = colors.backgroundCard,
+title = { Text("导出对话", color = colors.textPrimary)},
+text = {
+Column {
+Text(
+"选择导出格式，生成后通过系统分享保存或发送。",
+color = colors.textSecondary,
+fontSize = 13.sp
+)
+Spacer(modifier = Modifier.height(8.dp))
+ExportFormat.values().forEach { format ->
+Row(
+modifier = Modifier
+.fillMaxWidth()
+.clip(RoundedCornerShape(12.dp))
+.clickable {
+exportTarget?.let { target ->
+ChatExporter.share(drawerContext, listOf(target), format, target.title)
+}
+exportTarget = null
+}
+.padding(horizontal = 12.dp, vertical = 12.dp),
+verticalAlignment = Alignment.CenterVertically
+) {
+Text(
+text = format.label,
+fontSize = 15.sp,
+color = colors.textPrimary,
+modifier = Modifier.weight(1f)
+)
+Text(
+text = when (format) {
+ExportFormat.MARKDOWN -> "直接阅读"
+ExportFormat.JSON -> "通用数据"
+ExportFormat.DEEPSEEK -> "可再导回伴语"
+},
+fontSize = 12.sp,
+color = colors.textHint
+)
+}
+}
+}
+},
+confirmButton = {},
+dismissButton = {
+TextButton(onClick = { exportTarget = null}) {
+Text("取消", color = colors.textSecondary)
+}
+}
+)
 }
 
 // 重命名对话框
@@ -1391,8 +1774,129 @@ File(context.filesDir, "chat_images/$name").delete()
 }
 }
 
+/** 思考过程展示（可折叠）；showThinking 关闭时不渲染，默认不打扰氛围 */
 @Composable
-private fun ChatBubble(msg: ChatMessage) {
+private fun ReasoningBlock(reasoning: String, initiallyExpanded: Boolean) {
+val colors = BaoziTheme.colors
+var expanded by remember(reasoning.length / 200) { mutableStateOf(initiallyExpanded) }
+Column(
+modifier = Modifier
+.fillMaxWidth()
+.clip(RoundedCornerShape(12.dp))
+.background(colors.backgroundCard.copy(alpha = 0.55f))
+.padding(horizontal = 12.dp, vertical = 8.dp)
+) {
+Row(
+modifier = Modifier
+.fillMaxWidth()
+.clickable { expanded = !expanded },
+verticalAlignment = Alignment.CenterVertically
+) {
+Text(
+text = "思考过程",
+fontSize = 12.sp,
+color = colors.textHint,
+modifier = Modifier.weight(1f)
+)
+Icon(
+imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
+tint = colors.textHint,
+modifier = Modifier.size(16.dp)
+)
+}
+AnimatedVisibility(
+visible = expanded,
+enter = expandVertically(BanyuMotion.SizeSpring) + fadeIn(tween(180, easing = BanyuMotion.EaseOut)),
+exit = shrinkVertically(BanyuMotion.SizeSpring) + fadeOut(tween(140))
+) {
+Text(
+text = reasoning,
+fontSize = 13.sp,
+color = colors.textSecondary,
+modifier = Modifier.padding(top = 6.dp)
+)
+}
+}
+}
+
+/** 联网搜索来源列表（点开浏览器） */
+@Composable
+private fun SourcesBlock(sources: List<String>) {
+val colors = BaoziTheme.colors
+val context = LocalContext.current
+Column(modifier = Modifier.padding(top = 6.dp)) {
+Text(text = "来源", fontSize = 12.sp, color = colors.textHint)
+sources.forEach { source ->
+val parts = source.split("|", limit = 2)
+val title = parts.getOrNull(0) ?: source
+val url = parts.getOrNull(1)
+Text(
+text = "· $title",
+fontSize = 12.sp,
+color = colors.primaryLight,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis,
+modifier = Modifier
+.fillMaxWidth()
+.clickable(enabled = url != null) {
+try {
+context.startActivity(
+android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+)
+} catch (e: Exception) {
+}
+}
+.padding(vertical = 2.dp)
+)
+}
+}
+}
+
+/** 流式输出中的气泡：搜索提示 / 思考过程 / 正文边生成边显示 */
+@Composable
+private fun StreamingBubble(
+content: String,
+reasoning: String,
+searchingNote: String?,
+showThinking: Boolean
+) {
+val colors = BaoziTheme.colors
+Column(modifier = Modifier.fillMaxWidth()) {
+if (searchingNote != null) {
+Text(
+text = searchingNote,
+fontSize = 13.sp,
+color = colors.primaryLight,
+modifier = Modifier.padding(vertical = 4.dp)
+)
+}
+if (showThinking && reasoning.isNotBlank()) {
+ReasoningBlock(reasoning = reasoning, initiallyExpanded = true)
+Spacer(modifier = Modifier.height(6.dp))
+}
+if (content.isNotBlank()) {
+Text(
+text = content,
+fontSize = 15.sp,
+color = colors.textPrimary,
+modifier = Modifier
+.widthIn(max = 340.dp)
+.padding(vertical = 2.dp)
+)
+} else if (searchingNote == null) {
+Text(
+text = "正在输入…",
+fontSize = 14.sp,
+color = colors.textHint,
+modifier = Modifier.padding(vertical = 4.dp)
+)
+}
+}
+}
+
+@Composable
+private fun ChatBubble(msg: ChatMessage, showThinking: Boolean = false) {
 val colors = BaoziTheme.colors
 val context = LocalContext.current
 when (msg.role) {
@@ -1437,11 +1941,12 @@ modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
 }
 }
 "assistant" -> {
-// 助手消息：无气泡纯文本（DeepSeek 式）
-Box(
-modifier = Modifier.fillMaxWidth(),
-contentAlignment = Alignment.CenterStart
-) {
+// 助手消息：无气泡纯文本（DeepSeek 式）；思考过程按开关展示，来源附在下方
+Column(modifier = Modifier.fillMaxWidth()) {
+if (showThinking && !msg.reasoning.isNullOrBlank()) {
+ReasoningBlock(reasoning = msg.reasoning, initiallyExpanded = false)
+Spacer(modifier = Modifier.height(6.dp))
+}
 Text(
 text = msg.content,
 fontSize = 15.sp,
@@ -1450,6 +1955,9 @@ modifier = Modifier
 .widthIn(max = 340.dp)
 .padding(vertical = 2.dp)
 )
+if (msg.sources.isNotEmpty()) {
+SourcesBlock(msg.sources)
+}
 }
 }
 else -> {

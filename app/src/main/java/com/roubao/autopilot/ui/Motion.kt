@@ -45,6 +45,11 @@ object BanyuMotion {
         dampingRatio = 0.85f, stiffness = 380f
     )
 
+    /** 尺寸展开/收起弹簧（expandVertically / shrinkVertically 用，IntSize 型） */
+    val SizeSpring = spring<androidx.compose.ui.unit.IntSize>(
+        dampingRatio = 0.85f, stiffness = 380f
+    )
+
     /** 列表项跟位弹簧（animateItemPlacement 用） */
     val ItemPlacementSpring = spring<androidx.compose.ui.unit.IntOffset>(
         dampingRatio = 0.85f, stiffness = 380f

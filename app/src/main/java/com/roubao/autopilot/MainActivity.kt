@@ -415,7 +415,10 @@ class MainActivity : ComponentActivity() {
                                             onControlResult = onResult
                                         )
                                     },
-                                    onOpenSettings = { currentScreen = Screen.Settings }
+                                    onOpenSettings = { currentScreen = Screen.Settings },
+                                    onUpdateWebSearchEnabled = { settingsManager.updateWebSearchEnabled(it) },
+                                    onUpdateThinkingLevel = { settingsManager.updateThinkingLevel(it) },
+                                    onUpdateShowThinking = { settingsManager.updateShowThinking(it) }
                                 )
                             }
                             Screen.Home -> {
