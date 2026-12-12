@@ -71,6 +71,7 @@ import com.roubao.autopilot.data.AppSettings
 import com.roubao.autopilot.data.BingSearch
 import com.roubao.autopilot.data.ChatExporter
 import com.roubao.autopilot.data.ExportFormat
+import com.roubao.autopilot.data.SearchRegion
 import com.roubao.autopilot.data.SearchResult
 import com.roubao.autopilot.data.ThinkingLevel
 import com.roubao.autopilot.data.ChatMessage
@@ -116,7 +117,8 @@ private const val CONTROL_ADDENDUM = "你还可以替用户操控这部手机（
 
 private const val SEARCH_ADDENDUM = "你可以使用 web_search 工具联网搜索（必应）。" +
 "当用户的问题涉及最新信息、实时数据、近期事件，或你不确定事实是否过时时，先调用 web_search 搜索再回答；" +
-"日常闲聊、角色扮演、情感交流不需要搜索，直接回复。搜索后请基于结果回答，不要编造来源；引用某条结果时在句末标注其编号，如 [1]、[3]。"
+"日常闲聊、角色扮演、情感交流不需要搜索，直接回复。搜索后请基于结果回答，不要编造来源；引用某条结果时在句末标注其编号，如 [1]、[3]。" +
+"搜索默认走中国版必应（region=cn）；只有需要查国际内容（国外新闻、英文资料、海外网站）时才指定 region=intl 走国际版。"
 
 private const val DEFAULT_PERSONA = "你是一个亲切自然的聊天伙伴，正在和用户进行角色扮演对话。" +
 "保持角色一致，回复自然口语化，不要说自己是 AI，也不要提及系统提示。"
@@ -553,7 +555,7 @@ fun webSearchToolJson(): JSONArray = JSONArray().put(JSONObject().apply {
 put("type", "function")
 put("function", JSONObject().apply {
 put("name", "web_search")
-put("description", "联网搜索最新信息（必应）。涉及实时数据、近期事件、最新资讯或不确定的事实时调用；闲聊不需要。")
+put("description", "联网搜索最新信息（必应）。涉及实时数据、近期事件、最新资讯或不确定的事实时调用；闲聊不需要。默认中国版必应，查国际内容时 region 填 intl。")
 put("parameters", JSONObject().apply {
 put("type", "object")
 put("properties", JSONObject().apply {
@@ -561,14 +563,26 @@ put("query", JSONObject().apply {
 put("type", "string")
 put("description", "搜索关键词")
 })
+put("region", JSONObject().apply {
+put("type", "string")
+put("enum", JSONArray().put("cn").put("intl"))
+put("description", "搜索区域：cn=中国版必应（默认），intl=国际版必应（仅查国际内容时用）")
+})
 })
 put("required", JSONArray().put("query"))
 })
 })
 })
 
-fun searchResultsText(query: String, results: List<SearchResult>): String = buildString {
-append("联网搜索「").append(query).append("」的结果如下，请基于这些结果回答用户，不要编造；引用某条结果时在句末标注其编号，如 [1]、[3]：\n")
+fun searchResultsText(
+query: String,
+results: List<SearchResult>,
+regionLabel: String = "中国版必应",
+usedFallback: Boolean = false
+): String = buildString {
+append("联网搜索「").append(query).append("」的结果如下（实际使用：").append(regionLabel)
+if (usedFallback) append("，中国版失败后自动兜底")
+append("），请基于这些结果回答用户，不要编造；引用某条结果时在句末标注其编号，如 [1]、[3]：\n")
 results.forEachIndexed { i, r ->
 append("\n[").append(i + 1).append("] ").append(r.title)
 append("\n").append(r.snippet)
@@ -617,7 +631,8 @@ val lastUser = messages.lastOrNull { it.role == "user" }?.content ?: ""
 val judgePrompt = "判断下面这条用户消息是否需要联网搜索最新信息才能准确回答。" +
 "涉及实时数据、近期事件、最新资讯、价格天气等时效信息，或你不确定的事实 → 需要；" +
 "闲聊、角色扮演、情感交流、常识 → 不需要。" +
-"只输出一行 JSON，不要解释：{\"search\": true 或 false, \"query\": \"搜索关键词（不需要时留空）\"}\n\n用户消息：$lastUser"
+"搜索默认中国版必应；只有需要查国际内容（国外新闻、英文资料）时 region 才填 intl，否则填 cn。" +
+"只输出一行 JSON，不要解释：{\"search\": true 或 false, \"query\": \"搜索关键词（不需要时留空）\", \"region\": \"cn 或 intl\"}\n\n用户消息：$lastUser"
 val judge = client.chatCompletion(
 JSONArray().put(JSONObject().apply {
 put("role", "user")
@@ -627,12 +642,14 @@ temperature = 0.0,
 thinkingLevel = ThinkingLevel.OFF
 ).getOrNull()
 var query: String? = null
+var judgeRegion = SearchRegion.CN
 if (judge != null) {
 try {
 val jsonText = judge.substring(judge.indexOf('{'), judge.lastIndexOf('}') + 1)
 val obj = JSONObject(jsonText)
 if (obj.optBoolean("search", false)) {
 query = obj.optString("query").ifBlank { lastUser }
+judgeRegion = SearchRegion.fromName(obj.optString("region"))
 }
 } catch (e: Exception) {
 // 判断解析失败就当不需要搜，直接正常回复
@@ -641,22 +658,31 @@ query = obj.optString("query").ifBlank { lastUser }
 if (query.isNullOrBlank()) {
 return streamOnce(client, buildMessagesJson(), null) to emptyList()
 }
-searchingNote = "正在联网搜索「$query」…"
-val results = try {
-BingSearch.search(query)
+searchingNote = "正在用${judgeRegion.label}搜索「$query」…"
+val outcome = try {
+BingSearch.search(query, judgeRegion)
 } catch (e: Exception) {
 searchingNote = null
 messages = messages + ChatMessage("system", "（${e.message}，先按已有知识回答）")
 persist()
-return streamOnce(client, buildMessagesJson(), null) to emptyList()
+val failCtx = buildMessagesJson()
+failCtx.put(JSONObject().apply {
+put("role", "system")
+put("content", "刚才联网搜索失败，原因：${e.message}。请如实告诉用户没搜到及这个原因，不要编造「网络抽风」之类借口，然后基于已有知识回答。")
+})
+return streamOnce(client, failCtx, null) to emptyList()
 }
 searchingNote = null
+if (outcome.usedFallback) {
+messages = messages + ChatMessage("system", "（中国版必应没搜到，已自动用${outcome.regionUsed.label}兜底）")
+persist()
+}
 val withResults = buildMessagesJson()
 withResults.put(JSONObject().apply {
 put("role", "system")
-put("content", searchResultsText(query, results))
+put("content", searchResultsText(query, outcome.results, outcome.regionUsed.label, outcome.usedFallback))
 })
-val sources = results.map { "${it.title}|${it.url}" }
+val sources = outcome.results.map { "${it.title}|${it.url}" }
 streamingSources = sources
 return streamOnce(client, withResults, null) to sources
 }
@@ -683,20 +709,25 @@ return first to emptyList()
 val call = outcome.toolCalls.firstOrNull { it.name == "web_search" }
 ?: return first to emptyList()
 // 模型决定搜索：执行必应搜索，把结果以 tool 消息回喂，再流式生成正式回复
-val query = try {
-JSONObject(call.arguments).optString("query")
-} catch (e: Exception) {
-""
-}.ifBlank { messages.lastOrNull { it.role == "user" }?.content ?: "" }
-searchingNote = "正在联网搜索「$query」…"
+val callArgs = try { JSONObject(call.arguments) } catch (e: Exception) { JSONObject() }
+val query = callArgs.optString("query")
+.ifBlank { messages.lastOrNull { it.role == "user" }?.content ?: "" }
+val region = SearchRegion.fromName(callArgs.optString("region"))
+searchingNote = "正在用${region.label}搜索「$query」…"
 var sources = emptyList<String>()
 val toolContent = try {
-val results = BingSearch.search(query)
-sources = results.map { "${it.title}|${it.url}" }
+val outcome = BingSearch.search(query, region)
+sources = outcome.results.map { "${it.title}|${it.url}" }
 streamingSources = sources
-searchResultsText(query, results)
+if (outcome.usedFallback) {
+messages = messages + ChatMessage("system", "（中国版必应没搜到，已自动用${outcome.regionUsed.label}兜底）")
+persist()
+}
+searchResultsText(query, outcome.results, outcome.regionUsed.label, outcome.usedFallback)
 } catch (e: Exception) {
-"联网搜索失败（${e.message}）。请直接基于已有知识回答，并自然地说明没能查到最新信息。"
+messages = messages + ChatMessage("system", "（${e.message}，先按已有知识回答）")
+persist()
+"联网搜索失败，原因：${e.message}。请如实告诉用户没搜到及这个原因，不要编造「网络抽风」之类借口，然后基于已有知识回答。"
 }
 searchingNote = null
 streamingContent = ""
@@ -1123,7 +1154,7 @@ exit = shrinkHorizontally(BanyuMotion.SizeSpring) + fadeOut(tween(120))
 Row(verticalAlignment = Alignment.CenterVertically) {
 Surface(
 shape = RoundedCornerShape(50),
-color = if (searchOn) colors.primary.copy(alpha = 0.18f) else colors.backgroundCard,
+color = if (searchOn) colors.primary else colors.backgroundCard,
 modifier = Modifier
 .iosClickable(RoundedCornerShape(50)) { onUpdateWebSearchEnabled(!searchOn) }
 ) {
@@ -1134,7 +1165,7 @@ verticalAlignment = Alignment.CenterVertically
 Icon(
 imageVector = Icons.Default.Search,
 contentDescription = null,
-tint = if (searchOn) colors.primaryLight else colors.textSecondary,
+tint = if (searchOn) Color.White else colors.textSecondary,
 modifier = Modifier.size(14.dp)
 )
 Spacer(modifier = Modifier.width(4.dp))
@@ -1142,7 +1173,7 @@ Text(
 text = "联网搜索",
 fontSize = 13.sp,
 fontWeight = if (searchOn) FontWeight.Bold else FontWeight.Normal,
-color = if (searchOn) colors.primaryLight else colors.textSecondary
+color = if (searchOn) Color.White else colors.textSecondary
 )
 }
 }

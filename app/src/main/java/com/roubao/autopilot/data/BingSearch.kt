@@ -11,10 +11,38 @@ import java.util.concurrent.TimeUnit
 /** 一条联网搜索结果 */
 data class SearchResult(val title: String, val url: String, val snippet: String)
 
+/** 搜索区域：中国版必应（默认）/ 国际版必应（辅助，查国际内容时由模型指定） */
+enum class SearchRegion(val label: String) {
+    CN("中国版必应"),
+    INTL("国际版必应");
+
+    companion object {
+        fun fromName(name: String?): SearchRegion =
+            if (name?.lowercase() in listOf("intl", "international", "global", "www")) INTL else CN
+    }
+}
+
+/** 搜索结果 + 实际使用的版本（中国版失败自动用国际版兜底时 usedFallback=true） */
+data class SearchOutcome(
+    val results: List<SearchResult>,
+    val regionUsed: SearchRegion,
+    val usedFallback: Boolean
+)
+
+/** 带诊断类别的搜索失败，message 可直接展示给用户截图定位 */
+class BingSearchException(message: String) : Exception(message)
+
 /**
- * 联网搜索：走必应网页搜索（cn.bing.com），免费、无需 API Key。
- * 带正常浏览器 UA 请求结果页，解析标题/摘要/链接。
- * 失败时抛带人话说明的异常，调用方负责提示并让对话继续（不能卡死）。
+ * 联网搜索：必应网页搜索，免费、无需 API Key。
+ *
+ * 区域策略（用户定版）：默认中国版（cn.bing.com）；国际版（www.bing.com）只是辅助——
+ * 模型判断需要查国际内容时指定 INTL，中国版失败时自动用国际版兜底重试一次。
+ *
+ * 通道（借鉴开源项目 godchen520/dsh-web-search-bing 的双通道思路，MIT）：
+ * 中国版先走 RSS（cn.bing.com/search?ensearch=0&format=rss，结构化 XML、国内直连稳定），
+ * 无结果再走 HTML 解析；国际版先走 HTML（www.bing.com/search），再走 cn 入口 ensearch=1 的 RSS。
+ * 旧实现只抓 cn HTML 且带 setlang/mkt 参数——实测该组合会被 301 到必应首页（丢 /search 路径、无结果块），
+ * 这是真机搜不到结果的最可能原因。
  */
 object BingSearch {
 
@@ -23,53 +51,127 @@ object BingSearch {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    suspend fun search(query: String, maxResults: Int = 6): List<SearchResult> =
-        withContext(Dispatchers.IO) {
-            val q = query.trim()
-            if (q.isEmpty()) throw IllegalStateException("搜索词为空")
-            val url = "https://cn.bing.com/search?q=" +
-                URLEncoder.encode(q, "UTF-8") + "&setlang=zh-CN&mkt=zh-CN"
-            val request = Request.Builder()
-                .url(url)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                )
-                .header("Accept-Language", "zh-CN,zh;q=0.9")
-                .header("Accept", "text/html,application/xhtml+xml")
-                .build()
-            val html = try {
-                client.newCall(request).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("必应搜索暂时不可用（HTTP ${resp.code}）")
-                    }
-                    resp.body?.string() ?: throw IllegalStateException("必应搜索返回为空")
-                }
-            } catch (e: IllegalStateException) {
-                throw e
-            } catch (e: Exception) {
-                throw IllegalStateException("联网搜索失败：${e.message ?: "网络异常"}")
-            }
-            val results = parseBingHtml(html).take(maxResults)
-            if (results.isEmpty()) {
-                throw IllegalStateException("必应没有返回可用的搜索结果")
-            }
-            results
+    // 桌面 Chrome UA：开源实现普遍用桌面 UA，移动 UA 返回的结果块更少且结构多变
+    private const val UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    suspend fun search(
+        query: String,
+        region: SearchRegion = SearchRegion.CN,
+        maxResults: Int = 6
+    ): SearchOutcome = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) throw BingSearchException("联网搜索失败：搜索词为空")
+        val enc = URLEncoder.encode(q, "UTF-8")
+
+        // 主通道按区域排，全部以 cn 入口为主、www 仅作国际版/兜底
+        val cnAttempts = listOf(
+            Attempt("中国版 RSS", "https://cn.bing.com/search?q=$enc&ensearch=0&format=rss", ::parseBingRss),
+            Attempt("中国版网页", "https://cn.bing.com/search?q=$enc&ensearch=0", ::parseBingHtml)
+        )
+        val intlAttempts = listOf(
+            Attempt("国际版网页", "https://www.bing.com/search?q=$enc", ::parseBingHtml),
+            Attempt("国际版 RSS", "https://cn.bing.com/search?q=$enc&ensearch=1&format=rss", ::parseBingRss)
+        )
+        val plan: List<Pair<SearchRegion, Attempt>> = when (region) {
+            SearchRegion.CN ->
+                cnAttempts.map { SearchRegion.CN to it } + intlAttempts.map { SearchRegion.INTL to it }
+            SearchRegion.INTL ->
+                intlAttempts.map { SearchRegion.INTL to it } + cnAttempts.map { SearchRegion.CN to it }
         }
 
+        val failures = mutableListOf<String>()
+        for ((attemptRegion, attempt) in plan) {
+            try {
+                val body = fetch(attempt.url)
+                val results = attempt.parser(body).take(maxResults)
+                if (results.isNotEmpty()) {
+                    return@withContext SearchOutcome(
+                        results = results,
+                        regionUsed = attemptRegion,
+                        usedFallback = attemptRegion != region
+                    )
+                }
+                failures += "${attempt.name}：${diagnoseEmpty(body)}"
+            } catch (e: BingSearchException) {
+                failures += "${attempt.name}：${e.message}"
+            } catch (e: Exception) {
+                failures += "${attempt.name}：网络错误（${e.javaClass.simpleName}）"
+            }
+        }
+        throw BingSearchException(
+            "联网搜索失败（${failures.joinToString("；")}）"
+        )
+    }
+
+    private data class Attempt(
+        val name: String,
+        val url: String,
+        val parser: (String) -> List<SearchResult>
+    )
+
+    private fun fetch(url: String): String {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            )
+            .header("Referer", "https://cn.bing.com/")
+            .build()
+        client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw BingSearchException("HTTP ${resp.code}")
+            }
+            return resp.body?.string()
+                ?: throw BingSearchException("返回内容为空")
+        }
+    }
+
+    /** 解析为空时给诊断类别：验证码 / 被跳到首页无结果块 / 页面无结果 */
+    private fun diagnoseEmpty(body: String): String = when {
+        body.contains("captcha", ignoreCase = true) ||
+            body.contains("验证码") || body.contains("人机验证") ||
+            body.contains("异常流量") -> "触发人机验证"
+        !body.contains("b_algo") && !body.contains("<item>") ->
+            "页面无结果块（可能被重定向到首页，返回 ${body.length} 字符）"
+        else -> "页面有结果块但解析为空（返回 ${body.length} 字符）"
+    }
+
+    /** 解析必应 RSS（format=rss）：<item><title>/<link>/<description> */
+    fun parseBingRss(xml: String): List<SearchResult> {
+        val results = mutableListOf<SearchResult>()
+        val seenUrls = HashSet<String>()
+        val itemRegex = Regex("""<item>(.*?)</item>""", RegexOption.DOT_MATCHES_ALL)
+        fun tag(block: String, name: String): String =
+            Regex("""<$name>(.*?)</$name>""", RegexOption.DOT_MATCHES_ALL)
+                .find(block)?.groupValues?.get(1)?.let { cleanText(it) } ?: ""
+        for (m in itemRegex.findAll(xml)) {
+            val block = m.groupValues[1]
+            val title = tag(block, "title")
+            val url = resolveBingRedirect(tag(block, "link"))
+            if (title.isEmpty() || !url.startsWith("http")) continue
+            if (!seenUrls.add(url)) continue
+            results.add(SearchResult(title, url, tag(block, "description")))
+        }
+        return results
+    }
+
     /**
-     * 解析必应结果页 HTML。兼容两种结构：
+     * 解析必应结果页 HTML。兼容：
      * - 新版：<div class="b_algoheader"><a href="URL"><h2>标题</h2></a></div><div class="b_caption"><p>摘要</p>
      * - 经典：<h2><a href="URL">标题</a></h2> ... <div class="b_caption"><p>摘要</p>
+     * 结果块切分兼容 class 属性不在首位、带额外 class 的写法。
      * 必应跳转链接（/ck/a?...&u=a1<base64>）会解码还原真实地址。
      */
     fun parseBingHtml(html: String): List<SearchResult> {
         val results = mutableListOf<SearchResult>()
         val seenUrls = HashSet<String>()
 
-        // 以每个结果块为单位切分，避免标题与摘要错配
-        val blocks = html.split(Regex("""<li class="b_algo"""")).drop(1)
+        val blocks = html.split(Regex("""<li[^>]*class="[^"]*\bb_algo\b""")).drop(1)
         val chunks = if (blocks.isNotEmpty()) blocks else listOf(html)
 
         val headerRegex = Regex(
@@ -126,7 +228,10 @@ object BingSearch {
     }
 
     private fun cleanText(html: String): String =
-        decodeHtmlEntities(html.replace(Regex("<[^>]+>"), " "))
+        decodeHtmlEntities(
+            html.replace(Regex("""<!\[CDATA\[(.*?)]]>""", RegexOption.DOT_MATCHES_ALL), "$1")
+                .replace(Regex("<[^>]+>"), " ")
+        )
             .replace(Regex("\\s+"), " ")
             .trim()
 
