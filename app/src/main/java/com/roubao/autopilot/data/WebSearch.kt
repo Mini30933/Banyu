@@ -118,6 +118,13 @@ object WebSearch {
                 referer = "https://www.sogou.com/"
             )
         }
+        val shenma = Engine("神马") { enc ->
+            RequestSpec(
+                url = "https://m.sm.cn/s?q=$enc&from=wm899993",
+                parser = SearchParsers::parseShenmaHtml,
+                referer = "https://m.sm.cn/"
+            )
+        }
         val bingCn = Engine("必应中国版") { enc ->
             RequestSpec(
                 url = "https://cn.bing.com/search?q=$enc&ensearch=0&format=rss",
@@ -175,8 +182,8 @@ object WebSearch {
         }
 
         val tier1 = when (region) {
-            SearchRegion.CN -> listOf(baidu, so360, sogou, bingCn)
-            SearchRegion.INTL -> listOf(bingIntl, baidu, so360, sogou)
+            SearchRegion.CN -> listOf(baidu, shenma, so360, sogou, bingCn)
+            SearchRegion.INTL -> listOf(bingIntl, baidu, shenma, so360, sogou)
         }
         val tier2 = when (region) {
             SearchRegion.CN -> listOf(bingIntl, bingIntlHtml, baiduJson, ddgLite, mojeek, brave, ecosia)

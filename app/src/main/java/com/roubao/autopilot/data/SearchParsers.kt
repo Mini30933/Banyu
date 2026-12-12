@@ -197,6 +197,36 @@ object SearchParsers {
         return results
     }
 
+    // ---------- 神马搜索 ----------
+
+    /**
+     * 神马移动版结果页：sc_structure_template_normal 卡片，标题 qk-title-text，
+     * 链接为真实地址，摘要 summary-section。中文查询时热榜在前、自然结果在后，
+     * 只解析自然结果卡片天然跳过热榜。
+     */
+    fun parseShenmaHtml(html: String): List<SearchResult> {
+        val results = mutableListOf<SearchResult>()
+        val seen = HashSet<String>()
+        val blocks = html.split("sc_structure_template_normal").drop(1)
+        val titleRegex = Regex(
+            """class="[^"]*qk-title-text[^"]*"[^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL
+        )
+        val hrefRegex = Regex("""<a[^>]*href="(https?://[^"]+)"""")
+        val snippetRegex = Regex(
+            """class="summary-section"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL
+        )
+        for (chunk in blocks) {
+            val title = cleanText(titleRegex.find(chunk)?.groupValues?.get(1) ?: "")
+            val url = hrefRegex.find(chunk)?.groupValues?.get(1)
+                ?.let { decodeHtmlEntities(it) } ?: continue
+            if (title.isEmpty() || url.contains("m.sm.cn/s?") || !seen.add(url)) continue
+            val snippet = snippetRegex.find(chunk)?.groupValues?.get(1)
+                ?.let { cleanText(it) } ?: ""
+            results.add(SearchResult(title, url, snippet))
+        }
+        return results
+    }
+
     // ---------- DuckDuckGo Lite ----------
 
     /** DDG Lite 表格页：a.result-link（href 为 //duckduckgo.com/l/?uddg=<编码真实URL>），td.result-snippet */
