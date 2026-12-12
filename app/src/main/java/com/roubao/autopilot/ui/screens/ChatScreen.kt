@@ -1,6 +1,10 @@
 package com.roubao.autopilot.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -1025,49 +1029,6 @@ modifier = Modifier
 .fillMaxWidth()
 .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
 ) {
-// 思考等级面板：最上面是「展示思考内容」开关（默认关），下面是粒子滑块
-AnimatedVisibility(
-visible = showThinkingPanel,
-enter = expandVertically(BanyuMotion.SizeSpring) + fadeIn(tween(200, easing = BanyuMotion.EaseOut)),
-exit = shrinkVertically(BanyuMotion.SizeSpring) + fadeOut(tween(160))
-) {
-Column(
-modifier = Modifier
-.fillMaxWidth()
-.padding(horizontal = 16.dp)
-.padding(top = 6.dp)
-.clip(RoundedCornerShape(20.dp))
-.background(colors.backgroundInput)
-.padding(horizontal = 16.dp, vertical = 12.dp)
-) {
-Row(verticalAlignment = Alignment.CenterVertically) {
-Column(modifier = Modifier.weight(1f)) {
-Text(text = "展示思考内容", fontSize = 14.sp, color = colors.textPrimary)
-Text(
-text = "默认关闭，不打扰角色扮演氛围",
-fontSize = 12.sp,
-color = colors.textHint
-)
-}
-Switch(
-checked = settings.showThinking,
-onCheckedChange = { onUpdateShowThinking(it) },
-colors = SwitchDefaults.colors(
-checkedThumbColor = Color.White,
-checkedTrackColor = colors.primary,
-uncheckedThumbColor = colors.textHint,
-uncheckedTrackColor = colors.surfaceVariant,
-uncheckedBorderColor = Color.Transparent
-)
-)
-}
-Spacer(modifier = Modifier.height(6.dp))
-ThinkingSlider(
-level = ThinkingLevel.fromIndex(settings.thinkingLevel),
-onLevelChange = { onUpdateThinkingLevel(it.ordinal) }
-)
-}
-}
 Column(
 modifier = Modifier
 .fillMaxWidth()
@@ -1137,27 +1098,31 @@ innerTextField()
 Spacer(modifier = Modifier.height(12.dp))
 
 Row(verticalAlignment = Alignment.CenterVertically) {
-// 左半边：联网搜索开关
+// 联网搜索开关（紧凑胶囊，按内容宽度；思考展开时让位收起）
 val searchOn = settings.webSearchEnabled
+AnimatedVisibility(
+visible = !showThinkingPanel,
+enter = expandHorizontally(BanyuMotion.SizeSpring) + fadeIn(tween(180, easing = BanyuMotion.EaseOut)),
+exit = shrinkHorizontally(BanyuMotion.SizeSpring) + fadeOut(tween(120))
+) {
+Row(verticalAlignment = Alignment.CenterVertically) {
 Surface(
-shape = RoundedCornerShape(16.dp),
+shape = RoundedCornerShape(50),
 color = if (searchOn) colors.primary.copy(alpha = 0.18f) else colors.backgroundCard,
 modifier = Modifier
-.weight(1f)
-.iosClickable(RoundedCornerShape(16.dp)) { onUpdateWebSearchEnabled(!searchOn) }
+.iosClickable(RoundedCornerShape(50)) { onUpdateWebSearchEnabled(!searchOn) }
 ) {
 Row(
-modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-verticalAlignment = Alignment.CenterVertically,
-horizontalArrangement = Arrangement.Center
+modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+verticalAlignment = Alignment.CenterVertically
 ) {
 Icon(
 imageVector = Icons.Default.Search,
 contentDescription = null,
 tint = if (searchOn) colors.primaryLight else colors.textSecondary,
-modifier = Modifier.size(15.dp)
+modifier = Modifier.size(14.dp)
 )
-Spacer(modifier = Modifier.width(5.dp))
+Spacer(modifier = Modifier.width(4.dp))
 Text(
 text = "联网搜索",
 fontSize = 13.sp,
@@ -1166,41 +1131,105 @@ color = if (searchOn) colors.primaryLight else colors.textSecondary
 )
 }
 }
-
 Spacer(modifier = Modifier.width(8.dp))
+}
+}
 
-// 右半边：思考等级（点开粒子滑块面板）
+// 思考等级小按钮：点击后按钮本身形变延长展开（不是另弹面板），
+// 展开区内最上面是「展示思考内容」开关（默认关），下面是 Codex 规格滑块；
+// 点展开区标题行收起，缩回小按钮
 val levelLabel = ThinkingLevel.fromIndex(settings.thinkingLevel).label
+val thinkingCorner by animateDpAsState(
+targetValue = if (showThinkingPanel) 20.dp else 16.dp,
+animationSpec = tween(280, easing = BanyuMotion.EaseOut),
+label = "thinkingCorner"
+)
 Surface(
-shape = RoundedCornerShape(16.dp),
-color = if (showThinkingPanel) colors.primary.copy(alpha = 0.18f) else colors.backgroundCard,
-modifier = Modifier
-.weight(1f)
-.iosClickable(RoundedCornerShape(16.dp)) { showThinkingPanel = !showThinkingPanel }
+shape = RoundedCornerShape(thinkingCorner),
+color = if (showThinkingPanel) colors.backgroundCard else colors.backgroundCard,
+modifier = (if (showThinkingPanel) Modifier.weight(1f) else Modifier)
+.animateContentSize(BanyuMotion.SizeSpring)
+.then(
+if (showThinkingPanel) Modifier
+else Modifier.iosClickable(RoundedCornerShape(50)) { showThinkingPanel = true }
+)
 ) {
+if (!showThinkingPanel) {
 Row(
-modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-verticalAlignment = Alignment.CenterVertically,
-horizontalArrangement = Arrangement.Center
+modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+verticalAlignment = Alignment.CenterVertically
 ) {
 Text(
 text = "思考 · $levelLabel",
 fontSize = 13.sp,
-fontWeight = if (showThinkingPanel) FontWeight.Bold else FontWeight.Normal,
-color = if (showThinkingPanel) colors.primaryLight else colors.textSecondary
+color = colors.textSecondary
 )
 Spacer(modifier = Modifier.width(3.dp))
 Icon(
-imageVector = if (showThinkingPanel) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+imageVector = Icons.Default.KeyboardArrowUp,
 contentDescription = null,
-tint = if (showThinkingPanel) colors.primaryLight else colors.textSecondary,
+tint = colors.textSecondary,
 modifier = Modifier.size(15.dp)
 )
 }
+} else {
+Column(
+modifier = Modifier
+.fillMaxWidth()
+.padding(horizontal = 14.dp, vertical = 10.dp)
+) {
+Row(
+verticalAlignment = Alignment.CenterVertically,
+modifier = Modifier
+.clip(RoundedCornerShape(12.dp))
+.iosClickable(RoundedCornerShape(12.dp)) { showThinkingPanel = false }
+.padding(vertical = 2.dp)
+) {
+Column(modifier = Modifier.weight(1f)) {
+Text(text = "展示思考内容", fontSize = 14.sp, color = colors.textPrimary)
+Text(
+text = "默认关闭，不打扰角色扮演氛围",
+fontSize = 12.sp,
+color = colors.textHint
+)
+}
+Switch(
+checked = settings.showThinking,
+onCheckedChange = { onUpdateShowThinking(it) },
+colors = SwitchDefaults.colors(
+checkedThumbColor = Color.White,
+checkedTrackColor = colors.primary,
+uncheckedThumbColor = colors.textHint,
+uncheckedTrackColor = colors.surfaceVariant,
+uncheckedBorderColor = Color.Transparent
+)
+)
+Icon(
+imageVector = Icons.Default.KeyboardArrowDown,
+contentDescription = "收起思考等级",
+tint = colors.textSecondary,
+modifier = Modifier.size(20.dp)
+)
+}
+Spacer(modifier = Modifier.height(4.dp))
+ThinkingSlider(
+level = ThinkingLevel.fromIndex(settings.thinkingLevel),
+onLevelChange = { onUpdateThinkingLevel(it.ordinal) }
+)
+}
+}
 }
 
-Spacer(modifier = Modifier.width(4.dp))
+if (!showThinkingPanel) {
+Spacer(modifier = Modifier.weight(1f))
+}
 
+AnimatedVisibility(
+visible = !showThinkingPanel,
+enter = expandHorizontally(BanyuMotion.SizeSpring) + fadeIn(tween(180, easing = BanyuMotion.EaseOut)),
+exit = shrinkHorizontally(BanyuMotion.SizeSpring) + fadeOut(tween(120))
+) {
+Row(verticalAlignment = Alignment.CenterVertically) {
 IconButton(
 onClick = { imagePicker.launch("image/*") },
 modifier = Modifier.size(40.dp)
@@ -1230,6 +1259,8 @@ contentDescription = "发送",
 tint = if ((inputText.isNotBlank() || pendingImage != null) &&!isSending) Color.White else colors.textHint,
 modifier = Modifier.size(20.dp)
 )
+}
+}
 }
 }
 }
