@@ -8,11 +8,9 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -69,15 +67,15 @@ private fun effortColorAt(position: Float): Color {
 
 /** 星尘粒子数由位置连续驱动：低档几乎没有，High 约 11 颗，Max 约 22 颗 */
 private fun particleCountAt(position: Float): Float = when {
-    position <= 2f -> position * 2f                 // Off 0 → Medium 4
-    position <= 3f -> 4f + (position - 2f) * 7f     // → High 11
-    else -> 11f + (position - 3f) * 11f             // → Max 22
+    position <= 2f -> position * 1.5f               // Off 0 → Medium 3
+    position <= 3f -> 3f + (position - 2f) * 4f     // → High 7
+    else -> 7f + (position - 3f) * 7f               // → Max 14（稀疏柔光，不密麻）
 }
 
 /**
  * 思考等级滑块：模仿 Codex 的推理强度滑条。
  * - 粗圆角胶囊轨道（30dp），填充色由滑块位置连续驱动：灰→蓝→紫→深紫渐变
- * - 旋钮是浅色圆角矩形，嵌在轨道内滑动；轨道上有档位刻度小点（到达亮白、未到达暗色）
+ * - 旋钮是白色圆形钮，略大于轨道高度，带轻微阴影；轨道上有档位刻度小点（到达亮白、未到达暗色）
  * - 星尘粒子在填充段轨道内部流动，数量/速度随位置连续变化，带星光微闪与流星短尾；
  *   跨入 Max 时旋钮附近迸发一簇星光
  * - 五档 Off / Low / Medium / High / Max，拖动连续跟手，松手弹簧吸附
@@ -108,11 +106,23 @@ fun ThinkingSlider(
         }
     }
 
-    // 粒子时钟：面板可见期间逐帧推进
+    // 粒子时钟：相位逐帧按 delta time 累加积分，速度只由档位位置决定。
+    // 不能用「绝对时间 × 速度」算相位：拖动时速度变化会乘上已累积的大时间，
+    // 相位瞬间跳变，粒子看起来抽筋加速；积分式推进则拖动/静止速度一致。
     var frameTime by remember { mutableStateOf(0L) }
+    var particlePhase by remember { mutableStateOf(0f) }
     LaunchedEffect(Unit) {
+        var lastFrame = 0L
         while (true) {
-            withFrameMillis { frameTime = it }
+            withFrameMillis { now ->
+                if (lastFrame != 0L) {
+                    val dtSec = (now - lastFrame).coerceIn(0L, 50L) / 1000f
+                    val speed = 0.05f + (position.value / maxIndex) * 0.16f
+                    particlePhase += dtSec * speed
+                }
+                lastFrame = now
+                frameTime = now
+            }
         }
     }
 
@@ -151,13 +161,23 @@ fun ThinkingSlider(
     val currentColor = effortColorAt(position.value)
 
     Column(modifier = modifier) {
+        // 当前档位名：滑块上方居中，颜色跟随档位（Max 紫色，与参考图一致）
+        Text(
+            text = ThinkingLevel.fromIndex(previewIndex).label,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (previewIndex == 0) EffortColors[0] else effortColorAt(previewIndex.toFloat()),
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(4.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
                 .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(Unit) {
-                    val thumbWidthPx = 36.dp.toPx()
+                    val thumbWidthPx = 38.dp.toPx()
                     detectTapGestures { offset ->
                         scope.launch {
                             position.animateTo(
@@ -169,7 +189,7 @@ fun ThinkingSlider(
                     }
                 }
                 .pointerInput(Unit) {
-                    val thumbWidthPx = 36.dp.toPx()
+                    val thumbWidthPx = 38.dp.toPx()
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             dragging = true
@@ -200,12 +220,11 @@ fun ThinkingSlider(
                 val centerY = size.height / 2f
                 val trackH = 30.dp.toPx()
                 val trackTop = centerY - trackH / 2f
-                val thumbW = 36.dp.toPx()
-                val thumbH = 22.dp.toPx()
-                val travel = w - thumbW
+                val thumbR = 19.dp.toPx() // 大号白色圆钮半径（直径 38dp，明显大于轨道高 30dp）
+                val travel = w - thumbR * 2f
                 val fraction = (position.value / maxIndex).coerceIn(0f, 1f)
-                val thumbCenterX = thumbW / 2f + travel * fraction
-                val fillRight = thumbCenterX + thumbW / 2f // 填充段到旋钮右缘
+                val thumbCenterX = thumbR + travel * fraction
+                val fillRight = thumbCenterX + thumbR * 0.5f // 填充段到旋钮中心偏右，被圆钮盖住收口
 
                 // 轨道底（未填充段）
                 drawRoundRect(
@@ -216,17 +235,27 @@ fun ThinkingSlider(
                 )
                 // 填充段：颜色由位置连续驱动（蓝→当前色渐变，Off 为灰）
                 if (fillRight > 1f) {
-                    val startColor = if (position.value < 0.5f) {
-                        EffortColors[0]
+                    // 整条填充是蓝→紫→品红横向渐变带（渐变固定在轨道坐标上，
+                    // 填充到哪露到哪）；Off 档为灰
+                    val fillBrush = if (position.value < 0.5f) {
+                        Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF9CA3AF), EffortColors[0]),
+                            startX = 0f,
+                            endX = w
+                        )
                     } else {
-                        EffortColors[1]
+                        Brush.horizontalGradient(
+                            colorStops = arrayOf(
+                                0f to Color(0xFF2E6BFF),
+                                0.55f to Color(0xFF7B4DFF),
+                                1f to Color(0xFFC04DFF)
+                            ),
+                            startX = 0f,
+                            endX = w
+                        )
                     }
                     drawRoundRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(startColor, currentColor),
-                            startX = 0f,
-                            endX = fillRight
-                        ),
+                        brush = fillBrush,
                         topLeft = Offset(0f, trackTop),
                         size = Size(fillRight, trackH),
                         cornerRadius = CornerRadius(trackH / 2f)
@@ -235,7 +264,7 @@ fun ThinkingSlider(
 
                 // 档位刻度小点：已到达亮白，未到达暗色
                 for (i in 0..maxIndex) {
-                    val x = thumbW / 2f + travel * i / maxIndex
+                    val x = thumbR + travel * i / maxIndex
                     val reached = i <= position.value + 0.001f
                     drawCircle(
                         color = if (reached) Color.White.copy(alpha = 0.95f)
@@ -247,10 +276,8 @@ fun ThinkingSlider(
 
                 // 星尘粒子：只在填充段轨道内部流动（裁剪到填充胶囊内）
                 val countFloat = particleCountAt(position.value)
-                if (countFloat > 0.5f && fillRight > thumbW) {
+                if (countFloat > 0.5f && fillRight > thumbR * 2f) {
                     val t = frameTime / 1000f
-                    // 速度随位置连续提升，Max 约为 High 的 2 倍
-                    val speed = 0.05f + (position.value / maxIndex) * 0.16f
                     val fillPath = Path().apply {
                         addRoundRect(
                             androidx.compose.ui.geometry.RoundRect(
@@ -268,7 +295,7 @@ fun ThinkingSlider(
                             val seed = pseudoRandom(i)
                             val seed2 = pseudoRandom(i + 1000)
                             val seed3 = pseudoRandom(i + 2000)
-                            val flow = (seed + t * speed * (0.55f + seed2 * 0.9f)) % 1f
+                            val flow = (seed + particlePhase * (0.55f + seed2 * 0.9f)) % 1f
                             val x = fillRight * flow
                             val yBase = trackTop + trackH * (0.18f + seed3 * 0.64f)
                             val drift = sin((t * (0.7f + seed2) + seed * 20f).toDouble()).toFloat()
@@ -279,8 +306,8 @@ fun ThinkingSlider(
                             // 两端淡入淡出，避免粒子在边缘突现
                             val edgeFade = (flow * 6f).coerceAtMost(1f) *
                                 ((1f - flow) * 6f).coerceAtMost(1f)
-                            val alpha = (twinkle * edgeFade).coerceIn(0f, 1f)
-                            val radius = (0.9f + seed2 * 1.3f).dp.toPx()
+                            val alpha = (twinkle * edgeFade * 0.85f).coerceIn(0f, 1f)
+                            val radius = (0.7f + seed2 * 1.0f).dp.toPx()
                             // 偶有流星：带短尾划过
                             if (i % 7 == 3) {
                                 val tailLen = (10f + seed3 * 14f).dp.toPx()
@@ -335,25 +362,30 @@ fun ThinkingSlider(
                     }
                 }
 
-                // 旋钮：浅色圆角矩形嵌在轨道内，高档带当前色微光
+                // 旋钮：白色圆形钮，轻微阴影；高档带当前色微光晕
                 if (position.value > 2.5f) {
-                    drawRoundRect(
+                    drawCircle(
                         color = currentColor.copy(alpha = 0.35f),
-                        topLeft = Offset(
-                            thumbCenterX - thumbW / 2f - 3.dp.toPx(),
-                            centerY - thumbH / 2f - 3.dp.toPx()
-                        ),
-                        size = Size(thumbW + 6.dp.toPx(), thumbH + 6.dp.toPx()),
-                        cornerRadius = CornerRadius(11.dp.toPx())
+                        radius = thumbR + 3.dp.toPx(),
+                        center = Offset(thumbCenterX, centerY)
                     )
                 }
-                drawRoundRect(
-                    color = Color(0xFFF4F4F5),
-                    topLeft = Offset(thumbCenterX - thumbW / 2f, centerY - thumbH / 2f),
-                    size = Size(thumbW, thumbH),
-                    cornerRadius = CornerRadius(8.dp.toPx())
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.06f),
+                    radius = thumbR + 1.dp.toPx(),
+                    center = Offset(thumbCenterX, centerY + 2.5.dp.toPx())
                 )
-                // 旋钮上的档位色小点，呼应当前颜色
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.09f),
+                    radius = thumbR,
+                    center = Offset(thumbCenterX, centerY + 1.5.dp.toPx())
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = thumbR,
+                    center = Offset(thumbCenterX, centerY)
+                )
+                // 旋钮中心档位色小点，呼应当前颜色（所有档位一致）
                 drawCircle(
                     color = currentColor,
                     radius = 3.dp.toPx(),
@@ -361,29 +393,39 @@ fun ThinkingSlider(
                 )
             }
         }
-        // 档位英文标签（与刻度对齐，当前档颜色跟随档位色，Off 保持灰）
-        Row(modifier = Modifier.fillMaxWidth()) {
-            ThinkingLevel.values().forEachIndexed { index, item ->
-                val selected = index == previewIndex
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = when (index) {
-                        0 -> Alignment.CenterStart
-                        maxIndex -> Alignment.CenterEnd
-                        else -> Alignment.Center
-                    }
-                ) {
+        // 档位英文标签：单行不换行，按刻度 x 坐标精确对齐居中（两端夹紧防溢出）
+        Layout(
+            content = {
+                ThinkingLevel.values().forEachIndexed { index, item ->
+                    val selected = index == previewIndex
                     Text(
                         text = item.label,
                         fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         color = when {
                             selected && index == 0 -> EffortColors[0]
                             selected -> effortColorAt(index.toFloat())
                             else -> colors.textHint
-                        },
-                        modifier = Modifier.padding(horizontal = 6.dp)
+                        }
                     )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) { measurables, constraints ->
+            val placeables = measurables.map {
+                it.measure(constraints.copy(minWidth = 0, minHeight = 0))
+            }
+            val height = placeables.maxOfOrNull { it.height } ?: 0
+            layout(constraints.maxWidth, height) {
+                val thumbR = 19.dp.roundToPx()
+                val travel = constraints.maxWidth - thumbR * 2
+                placeables.forEachIndexed { index, placeable ->
+                    val tickX = thumbR + travel * index / maxIndex
+                    val x = (tickX - placeable.width / 2)
+                        .coerceIn(0, (constraints.maxWidth - placeable.width).coerceAtLeast(0))
+                    placeable.placeRelative(x, 0)
                 }
             }
         }
