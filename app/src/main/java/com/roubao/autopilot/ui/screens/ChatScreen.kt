@@ -1,6 +1,10 @@
 package com.roubao.autopilot.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -14,6 +18,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -89,6 +94,8 @@ import com.roubao.autopilot.ui.launchRect
 import com.roubao.autopilot.ui.rememberSeenKeys
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.vlm.VLMClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -118,7 +125,7 @@ private const val CONTROL_ADDENDUM = "你还可以替用户操控这部手机（
 private const val SEARCH_ADDENDUM = "你可以使用 web_search 工具联网搜索（必应）。" +
 "当用户的问题涉及最新信息、实时数据、近期事件，或你不确定事实是否过时时，先调用 web_search 搜索再回答；" +
 "日常闲聊、角色扮演、情感交流不需要搜索，直接回复。搜索后请基于结果回答，不要编造来源；引用某条结果时在句末标注其编号，如 [1]、[3]。" +
-"搜索默认走中国版必应（region=cn）；只有需要查国际内容（国外新闻、英文资料、海外网站）时才指定 region=intl 走国际版。"
+"搜索默认走国际版必应（region=intl）；只有查国内内容（国内新闻、中文站点、本地信息）且中国版更合适时才指定 region=cn 走中国版。"
 
 private const val DEFAULT_PERSONA = "你是一个亲切自然的聊天伙伴，正在和用户进行角色扮演对话。" +
 "保持角色一致，回复自然口语化，不要说自己是 AI，也不要提及系统提示。"
@@ -186,6 +193,11 @@ var compressNote by remember { mutableStateOf<String?>(null)}
 var compressBypass by remember { mutableStateOf(false)}
 var inputText by remember { mutableStateOf("")}
 var isSending by remember { mutableStateOf(false)}
+// 当前生成任务与客户端（右下角停止按钮用：取消协程 + 中断网络请求）
+var sendJob by remember { mutableStateOf<Job?>(null)}
+var activeClient by remember { mutableStateOf<VLMClient?>(null)}
+var stopRequested by remember { mutableStateOf(false)}
+var followBottom by remember { mutableStateOf(true)}
 var showThinkingPanel by remember { mutableStateOf(false)}
 // 流式输出的中间状态（边生成边显示，完成后落成正式消息）
 var streamingContent by remember { mutableStateOf("")}
@@ -555,7 +567,7 @@ fun webSearchToolJson(): JSONArray = JSONArray().put(JSONObject().apply {
 put("type", "function")
 put("function", JSONObject().apply {
 put("name", "web_search")
-put("description", "联网搜索最新信息（必应）。涉及实时数据、近期事件、最新资讯或不确定的事实时调用；闲聊不需要。默认中国版必应，查国际内容时 region 填 intl。")
+put("description", "联网搜索最新信息（必应）。涉及实时数据、近期事件、最新资讯或不确定的事实时调用；闲聊不需要。默认国际版必应，查国内内容时 region 填 cn。")
 put("parameters", JSONObject().apply {
 put("type", "object")
 put("properties", JSONObject().apply {
@@ -566,7 +578,7 @@ put("description", "搜索关键词")
 put("region", JSONObject().apply {
 put("type", "string")
 put("enum", JSONArray().put("cn").put("intl"))
-put("description", "搜索区域：cn=中国版必应（默认），intl=国际版必应（仅查国际内容时用）")
+put("description", "搜索区域：intl=国际版必应（默认），cn=中国版必应（仅查国内内容时用）")
 })
 })
 put("required", JSONArray().put("query"))
@@ -577,11 +589,11 @@ put("required", JSONArray().put("query"))
 fun searchResultsText(
 query: String,
 results: List<SearchResult>,
-regionLabel: String = "中国版必应",
+regionLabel: String = "国际版必应",
 usedFallback: Boolean = false
 ): String = buildString {
 append("联网搜索「").append(query).append("」的结果如下（实际使用：").append(regionLabel)
-if (usedFallback) append("，中国版失败后自动兜底")
+if (usedFallback) append("，主通道失败后自动兜底")
 append("），请基于这些结果回答用户，不要编造；引用某条结果时在句末标注其编号，如 [1]、[3]：\n")
 results.forEachIndexed { i, r ->
 append("\n[").append(i + 1).append("] ").append(r.title)
@@ -596,6 +608,9 @@ client: VLMClient,
 messagesJson: JSONArray,
 tools: JSONArray?
 ): Result<VLMClient.StreamOutcome> {
+if (stopRequested) {
+throw CancellationException("用户停止生成")
+}
 var lastFlush = 0L
 val contentBuf = StringBuilder(streamingContent)
 val reasoningBuf = StringBuilder(streamingReasoning)
@@ -631,7 +646,7 @@ val lastUser = messages.lastOrNull { it.role == "user" }?.content ?: ""
 val judgePrompt = "判断下面这条用户消息是否需要联网搜索最新信息才能准确回答。" +
 "涉及实时数据、近期事件、最新资讯、价格天气等时效信息，或你不确定的事实 → 需要；" +
 "闲聊、角色扮演、情感交流、常识 → 不需要。" +
-"搜索默认中国版必应；只有需要查国际内容（国外新闻、英文资料）时 region 才填 intl，否则填 cn。" +
+"搜索默认国际版必应；只有查国内内容（国内新闻、中文站点）时 region 才填 cn，否则填 intl。" +
 "只输出一行 JSON，不要解释：{\"search\": true 或 false, \"query\": \"搜索关键词（不需要时留空）\", \"region\": \"cn 或 intl\"}\n\n用户消息：$lastUser"
 val judge = client.chatCompletion(
 JSONArray().put(JSONObject().apply {
@@ -642,7 +657,7 @@ temperature = 0.0,
 thinkingLevel = ThinkingLevel.OFF
 ).getOrNull()
 var query: String? = null
-var judgeRegion = SearchRegion.CN
+var judgeRegion = SearchRegion.INTL
 if (judge != null) {
 try {
 val jsonText = judge.substring(judge.indexOf('{'), judge.lastIndexOf('}') + 1)
@@ -674,7 +689,7 @@ return streamOnce(client, failCtx, null) to emptyList()
 }
 searchingNote = null
 if (outcome.usedFallback) {
-messages = messages + ChatMessage("system", "（中国版必应没搜到，已自动用${outcome.regionUsed.label}兜底）")
+messages = messages + ChatMessage("system", "（${judgeRegion.label}没搜到，已自动用${outcome.regionUsed.label}兜底）")
 persist()
 }
 val withResults = buildMessagesJson()
@@ -720,7 +735,7 @@ val outcome = BingSearch.search(query, region)
 sources = outcome.results.map { "${it.title}|${it.url}" }
 streamingSources = sources
 if (outcome.usedFallback) {
-messages = messages + ChatMessage("system", "（中国版必应没搜到，已自动用${outcome.regionUsed.label}兜底）")
+messages = messages + ChatMessage("system", "（${region.label}没搜到，已自动用${outcome.regionUsed.label}兜底）")
 persist()
 }
 searchResultsText(query, outcome.results, outcome.regionUsed.label, outcome.usedFallback)
@@ -754,11 +769,16 @@ return streamOnce(client, followUp, null) to sources
 }
 
 suspend fun requestReply(client: VLMClient, allowControl: Boolean) {
+activeClient = client
 streamingContent = ""
 streamingReasoning = ""
 searchingNote = null
 streamingSources = emptyList()
-val (result, sources) = generateReply(client)
+val (result, sources) = try {
+generateReply(client)
+} catch (e: CancellationException) {
+Result.failure<VLMClient.StreamOutcome>(e) to streamingSources
+}
 result.onSuccess { outcome ->
 var text = outcome.content.trim()
 var control: String? = null
@@ -790,23 +810,47 @@ messages = messages + ChatMessage(
 )
 persist()
 // 操控结束后让角色接着聊一句（这次不再触发操控）
-scope.launch {
+stopRequested = false
+sendJob = scope.launch {
 isSending = true
 try {
 requestReply(buildClient(), allowControl = false)
 } finally {
 isSending = false
+sendJob = null
+activeClient = null
 }
 }
 }
 }
 }.onFailure { e ->
+if (stopRequested || e is CancellationException) {
+// 用户点停止：已生成的部分保留成正式消息，不报失败
+val partial = streamingContent.trim()
+val partialReasoning = streamingReasoning.trim()
+val partialSources = streamingSources
+streamingContent = ""
+streamingReasoning = ""
+searchingNote = null
+streamingSources = emptyList()
+if (partial.isNotBlank() || partialReasoning.isNotBlank()) {
+messages = messages + ChatMessage(
+"assistant", partial.ifBlank { "（已停止生成）" },
+reasoning = partialReasoning.ifBlank { null },
+sources = partialSources
+)
+} else {
+messages = messages + ChatMessage("system", "（已停止生成）")
+}
+persist()
+} else {
 streamingContent = ""
 streamingReasoning = ""
 searchingNote = null
 streamingSources = emptyList()
 messages = messages + ChatMessage("system", "（回复失败：${e.message}）")
 persist()
+}
 }
 }
 
@@ -822,6 +866,7 @@ return
 }
 inputText = ""
 pendingImage = null
+followBottom = true
 keyboardController?.hide()
 focusManager.clearFocus()
 messages = messages + ChatMessage("user", text, image = img)
@@ -831,34 +876,70 @@ messages = messages + ChatMessage("system", "（还没配置 API：请先到「�
 persist()
 return
 }
-scope.launch {
+stopRequested = false
+sendJob = scope.launch {
 isSending = true
 try {
 val client = buildClient()
 requestReply(client, allowControl = true)
 } finally {
 isSending = false
+sendJob = null
+activeClient = null
+}
+}
+}
+
+// 右下角停止按钮：中断流式请求与搜索，已生成内容在 requestReply 里保留落盘
+fun stopGeneration() {
+if (!isSending) {
+return
+}
+stopRequested = true
+activeClient?.cancelStream()
+BingSearch.cancelActive()
+sendJob?.cancel()
+}
+
+// 自动跟随滚动：仅当用户就在底部附近时跟随；用户手动滑离底部后暂停跟随（回到底部按钮恢复），
+// 流式结束不强制拉回。修复思考内容很长时被锁在思考顶部、往下滑立刻复位的问题。
+fun isNearBottom(): Boolean {
+val info = listState.layoutInfo
+val last = info.visibleItemsInfo.lastOrNull() ?: return true
+if (last.index < info.totalItemsCount - 1) {
+return false
+}
+return last.offset + last.size <= info.viewportEndOffset + 160
+}
+LaunchedEffect(listState) {
+snapshotFlow { listState.isScrollInProgress to isNearBottom() }
+.collect { (scrolling, nearBottom) ->
+if (nearBottom) {
+followBottom = true
+} else if (scrolling) {
+followBottom = false
 }
 }
 }
 
 // 打开或切换到某个会话时，直接定位到最底部（一步到位，不走滚动动画）
 LaunchedEffect(currentId) {
+followBottom = true
 if (messages.isNotEmpty()) {
-listState.scrollToItem(messages.size - 1)
+listState.scrollToItem(messages.size - 1, Int.MAX_VALUE)
 }
 }
 
 LaunchedEffect(streamingContent.length / 24, streamingReasoning.length / 24, searchingNote) {
-if (isSending && messages.isNotEmpty()) {
-listState.animateScrollToItem(messages.size)
+if (isSending && followBottom && messages.isNotEmpty()) {
+listState.animateScrollToItem(messages.size, Int.MAX_VALUE)
 }
 }
 
 LaunchedEffect(messages.size, isSending) {
 val count = messages.size + if (isSending) 1 else 0
-if (count > 0 && messages.isNotEmpty()) {
-listState.animateScrollToItem(count - 1)
+if (count > 0 && messages.isNotEmpty() && followBottom) {
+listState.animateScrollToItem(count - 1, Int.MAX_VALUE)
 }
 }
 
@@ -1019,8 +1100,9 @@ modifier = Modifier
 .clip(CircleShape)
 .background(colors.backgroundCard)
 .clickable {
+followBottom = true
 scope.launch {
-if (totalItems > 0) listState.animateScrollToItem(totalItems - 1)
+if (totalItems > 0) listState.animateScrollToItem(totalItems - 1, Int.MAX_VALUE)
 }
 },
 contentAlignment = Alignment.Center
@@ -1079,7 +1161,7 @@ Column(
 modifier = Modifier
 .fillMaxWidth()
 .padding(horizontal = 16.dp, vertical = 10.dp)
-.clip(RoundedCornerShape(24.dp))
+.clip(RoundedCornerShape(28.dp))
 .background(colors.backgroundInput)
 .onGloballyPositioned { LaunchTargets.input = it.launchRect() }
 .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -1152,28 +1234,51 @@ enter = expandHorizontally(BanyuMotion.SizeSpring) + fadeIn(tween(180, easing = 
 exit = shrinkHorizontally(BanyuMotion.SizeSpring) + fadeOut(tween(120))
 ) {
 Row(verticalAlignment = Alignment.CenterVertically) {
+// 仿 DeepSeek「智能搜索」：描边胶囊；开启态深色下深蓝半透明底+蓝字，浅色蓝底白字
+val searchAccent = Color(0xFF6E8BFF)
 Surface(
 shape = RoundedCornerShape(50),
-color = if (searchOn) colors.primary else colors.backgroundCard,
+color = when {
+!searchOn -> colors.backgroundCard
+colors.isDark -> colors.primary.copy(alpha = 0.22f)
+else -> colors.primary
+},
+border = BorderStroke(
+1.dp,
+when {
+searchOn && colors.isDark -> colors.primary.copy(alpha = 0.55f)
+searchOn -> colors.primary
+colors.isDark -> Color(0xFF3D3D3D)
+else -> Color(0xFFE2E2E6)
+}
+),
 modifier = Modifier
 .iosClickable(RoundedCornerShape(50)) { onUpdateWebSearchEnabled(!searchOn) }
 ) {
 Row(
-modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 Icon(
 imageVector = Icons.Default.Search,
 contentDescription = null,
-tint = if (searchOn) Color.White else colors.textSecondary,
-modifier = Modifier.size(14.dp)
+tint = when {
+!searchOn -> colors.textSecondary
+colors.isDark -> searchAccent
+else -> Color.White
+},
+modifier = Modifier.size(15.dp)
 )
-Spacer(modifier = Modifier.width(4.dp))
+Spacer(modifier = Modifier.width(5.dp))
 Text(
 text = "联网搜索",
-fontSize = 13.sp,
+fontSize = 14.sp,
 fontWeight = if (searchOn) FontWeight.Bold else FontWeight.Normal,
-color = if (searchOn) Color.White else colors.textSecondary
+color = when {
+!searchOn -> colors.textSecondary
+colors.isDark -> searchAccent
+else -> Color.White
+}
 )
 }
 }
@@ -1192,7 +1297,11 @@ label = "thinkingCorner"
 )
 Surface(
 shape = RoundedCornerShape(thinkingCorner),
-color = if (showThinkingPanel) colors.backgroundCard else colors.backgroundCard,
+color = colors.backgroundCard,
+border = if (showThinkingPanel) null else BorderStroke(
+1.dp,
+if (colors.isDark) Color(0xFF3D3D3D) else Color(0xFFE2E2E6)
+),
 modifier = (if (showThinkingPanel) Modifier.weight(1f) else Modifier)
 .animateContentSize(BanyuMotion.SizeSpring)
 .then(
@@ -1202,7 +1311,7 @@ else Modifier.iosClickable(RoundedCornerShape(50)) { showThinkingPanel = true }
 ) {
 if (!showThinkingPanel) {
 Row(
-modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 Text(
@@ -1213,7 +1322,7 @@ withStyle(SpanStyle(color = thinkingLevelColor(ThinkingLevel.fromIndex(settings.
 append(levelLabel)
 }
 },
-fontSize = 13.sp,
+fontSize = 14.sp,
 color = colors.textSecondary
 )
 Spacer(modifier = Modifier.width(3.dp))
@@ -1276,41 +1385,74 @@ if (!showThinkingPanel) {
 Spacer(modifier = Modifier.weight(1f))
 }
 
-AnimatedVisibility(
-visible = !showThinkingPanel,
-enter = expandHorizontally(BanyuMotion.SizeSpring) + fadeIn(tween(180, easing = BanyuMotion.EaseOut)),
-exit = shrinkHorizontally(BanyuMotion.SizeSpring) + fadeOut(tween(120))
-) {
+// 右侧：+ 圆形描边按钮、发送/停止按钮（仿 DeepSeek 右下角；思考展开时也保留，停止随时可达）
 Row(verticalAlignment = Alignment.CenterVertically) {
-IconButton(
-onClick = { imagePicker.launch("image/*") },
-modifier = Modifier.size(40.dp)
+Spacer(modifier = Modifier.width(8.dp))
+Box(
+modifier = Modifier
+.size(40.dp)
+.clip(CircleShape)
+.border(
+1.dp,
+if (colors.isDark) Color(0xFF4A4A4A) else Color(0xFFD8D8DE),
+CircleShape
+)
+.iosClickable(CircleShape) { imagePicker.launch("image/*") },
+contentAlignment = Alignment.Center
 ) {
 Icon(
 imageVector = Icons.Default.Add,
 contentDescription = "发送图片",
-tint = colors.textSecondary,
-modifier = Modifier.size(24.dp)
+tint = colors.textPrimary,
+modifier = Modifier.size(22.dp)
 )
 }
-
-IconButton(
-onClick = { send()},
-enabled = (inputText.isNotBlank() || pendingImage != null) &&!isSending,
+Spacer(modifier = Modifier.width(8.dp))
+// 发送 ⇄ 停止：生成中变蓝色圆形+白色方块（DeepSeek 同款），点按立即停止
+val canSend = (inputText.isNotBlank() || pendingImage != null) && !isSending
+AnimatedContent(
+targetState = isSending,
+transitionSpec = {
+(scaleIn(tween(180, easing = BanyuMotion.EaseOut), initialScale = 0.8f) +
+fadeIn(tween(150))) togetherWith
+(scaleOut(tween(150), targetScale = 0.8f) + fadeOut(tween(120)))
+},
+label = "sendStopSwitch"
+) { sending ->
+if (sending) {
+Box(
 modifier = Modifier
 .size(40.dp)
 .clip(CircleShape)
-.background(
-if ((inputText.isNotBlank() || pendingImage != null) &&!isSending) colors.primary
-else colors.backgroundCard
+.background(colors.primary)
+.iosClickable(CircleShape) { stopGeneration() },
+contentAlignment = Alignment.Center
+) {
+Box(
+modifier = Modifier
+.size(15.dp)
+.clip(RoundedCornerShape(4.dp))
+.background(Color.White)
 )
+}
+} else {
+Box(
+modifier = Modifier
+.size(40.dp)
+.clip(CircleShape)
+.background(if (canSend) colors.primary else colors.backgroundCard)
+.then(
+if (canSend) Modifier.iosClickable(CircleShape) { send() } else Modifier
+),
+contentAlignment = Alignment.Center
 ) {
 Icon(
 imageVector = Icons.Default.KeyboardArrowUp,
 contentDescription = "发送",
-tint = if ((inputText.isNotBlank() || pendingImage != null) &&!isSending) Color.White else colors.textHint,
+tint = if (canSend) Color.White else colors.textHint,
 modifier = Modifier.size(20.dp)
 )
+}
 }
 }
 }

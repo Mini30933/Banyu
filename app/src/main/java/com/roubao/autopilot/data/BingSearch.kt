@@ -1,6 +1,10 @@
 package com.roubao.autopilot.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import okhttp3.Call
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,18 +15,18 @@ import java.util.concurrent.TimeUnit
 /** 一条联网搜索结果 */
 data class SearchResult(val title: String, val url: String, val snippet: String)
 
-/** 搜索区域：中国版必应（默认）/ 国际版必应（辅助，查国际内容时由模型指定） */
+/** 搜索区域：国际版必应（默认）/ 中国版必应（兜底，查国内内容时由模型指定） */
 enum class SearchRegion(val label: String) {
     CN("中国版必应"),
     INTL("国际版必应");
 
     companion object {
         fun fromName(name: String?): SearchRegion =
-            if (name?.lowercase() in listOf("intl", "international", "global", "www")) INTL else CN
+            if (name?.lowercase() in listOf("cn", "china", "zh", "domestic")) CN else INTL
     }
 }
 
-/** 搜索结果 + 实际使用的版本（中国版失败自动用国际版兜底时 usedFallback=true） */
+/** 搜索结果 + 实际使用的版本（主通道失败自动用另一版兜底时 usedFallback=true） */
 data class SearchOutcome(
     val results: List<SearchResult>,
     val regionUsed: SearchRegion,
@@ -35,8 +39,8 @@ class BingSearchException(message: String) : Exception(message)
 /**
  * 联网搜索：必应网页搜索，免费、无需 API Key。
  *
- * 区域策略（用户定版）：默认中国版（cn.bing.com）；国际版（www.bing.com）只是辅助——
- * 模型判断需要查国际内容时指定 INTL，中国版失败时自动用国际版兜底重试一次。
+ * 区域策略（用户真机实测后翻转）：默认全国际版（www.bing.com）；中国版（cn.bing.com）只做兜底——
+ * 模型判断查国内内容更适合中国版时指定 CN，国际版失败时自动用中国版兜底重试一次。
  *
  * 通道（借鉴开源项目 godchen520/dsh-web-search-bing 的双通道思路，MIT）：
  * 中国版先走 RSS（cn.bing.com/search?ensearch=0&format=rss，结构化 XML、国内直连稳定），
@@ -45,6 +49,14 @@ class BingSearchException(message: String) : Exception(message)
  * 这是真机搜不到结果的最可能原因。
  */
 object BingSearch {
+
+    @Volatile
+    private var activeCall: Call? = null
+
+    /** 停止按钮：中断正在进行的搜索请求 */
+    fun cancelActive() {
+        activeCall?.cancel()
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -58,21 +70,23 @@ object BingSearch {
 
     suspend fun search(
         query: String,
-        region: SearchRegion = SearchRegion.CN,
+        region: SearchRegion = SearchRegion.INTL,
         maxResults: Int = 6
     ): SearchOutcome = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) throw BingSearchException("联网搜索失败：搜索词为空")
         val enc = URLEncoder.encode(q, "UTF-8")
 
-        // 主通道按区域排，全部以 cn 入口为主、www 仅作国际版/兜底
+        // 主通道按区域排：默认国际版在前，中国版仅作兜底
         val cnAttempts = listOf(
-            Attempt("中国版 RSS", "https://cn.bing.com/search?q=$enc&ensearch=0&format=rss", ::parseBingRss),
-            Attempt("中国版网页", "https://cn.bing.com/search?q=$enc&ensearch=0", ::parseBingHtml)
+            Attempt("中国版 RSS", "https://cn.bing.com/search?q=$enc&ensearch=0&format=rss", ::parseBingRss, "zh-CN,zh;q=0.9,en;q=0.8"),
+            Attempt("中国版网页", "https://cn.bing.com/search?q=$enc&ensearch=0", ::parseBingHtml, "zh-CN,zh;q=0.9,en;q=0.8")
         )
+        // 国际版明确带市场参数（借鉴 SearXNG：cc/ui 参数会污染结果，只用 mkt + Accept-Language 对齐）
         val intlAttempts = listOf(
-            Attempt("国际版网页", "https://www.bing.com/search?q=$enc", ::parseBingHtml),
-            Attempt("国际版 RSS", "https://cn.bing.com/search?q=$enc&ensearch=1&format=rss", ::parseBingRss)
+            Attempt("国际版 RSS", "https://www.bing.com/search?q=$enc&format=rss&mkt=en-US", ::parseBingRss, "en-US,en;q=0.9"),
+            Attempt("国际版网页", "https://www.bing.com/search?q=$enc&mkt=en-US", ::parseBingHtml, "en-US,en;q=0.9"),
+            Attempt("国际版 RSS(中国入口)", "https://cn.bing.com/search?q=$enc&ensearch=1&format=rss", ::parseBingRss, "en-US,en;q=0.9")
         )
         val plan: List<Pair<SearchRegion, Attempt>> = when (region) {
             SearchRegion.CN ->
@@ -83,9 +97,13 @@ object BingSearch {
 
         val failures = mutableListOf<String>()
         for ((attemptRegion, attempt) in plan) {
+            currentCoroutineContext().ensureActive()
             try {
-                val body = fetch(attempt.url)
-                val results = attempt.parser(body).take(maxResults)
+                val body = fetch(attempt.url, attempt.acceptLanguage)
+                val parsed = attempt.parser(body)
+                // 相关性过滤：必应偶尔返回与查询完全无关的降级结果（真机实测日语购物页），
+                // 与查询关键词毫无交集的结果一律丢弃；整批都不相关就换下一通道
+                val results = parsed.filter { isRelevant(q, it) }.take(maxResults)
                 if (results.isNotEmpty()) {
                     return@withContext SearchOutcome(
                         results = results,
@@ -93,7 +111,13 @@ object BingSearch {
                         usedFallback = attemptRegion != region
                     )
                 }
-                failures += "${attempt.name}：${diagnoseEmpty(body)}"
+                failures += if (parsed.isNotEmpty()) {
+                    "${attempt.name}：返回 ${parsed.size} 条但与查询不相关（必应降级结果，已丢弃）"
+                } else {
+                    "${attempt.name}：${diagnoseEmpty(body)}"
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: BingSearchException) {
                 failures += "${attempt.name}：${e.message}"
             } catch (e: Exception) {
@@ -108,26 +132,51 @@ object BingSearch {
     private data class Attempt(
         val name: String,
         val url: String,
-        val parser: (String) -> List<SearchResult>
+        val parser: (String) -> List<SearchResult>,
+        val acceptLanguage: String
     )
 
-    private fun fetch(url: String): String {
+    /**
+     * 结果与查询是否相关：英文词（>=3 字母）或中文双字词组任一命中标题/摘要即算相关。
+     * 查询提不出关键词时不过滤。
+     */
+    fun isRelevant(query: String, result: SearchResult): Boolean {
+        val haystack = (result.title + " " + result.snippet).lowercase()
+        val englishWords = Regex("[a-zA-Z][a-zA-Z0-9]{2,}").findAll(query)
+            .map { it.value.lowercase() }.toList()
+        if (englishWords.any { haystack.contains(it) }) return true
+        val cjkRuns = Regex("[\u4e00-\u9fff]+").findAll(query).map { it.value }.toList()
+        val bigrams = cjkRuns.flatMap { run ->
+            if (run.length == 1) listOf(run)
+            else (0 until run.length - 1).map { run.substring(it, it + 2) }
+        }
+        if (bigrams.any { haystack.contains(it) }) return true
+        return englishWords.isEmpty() && bigrams.isEmpty()
+    }
+
+    private fun fetch(url: String, acceptLanguage: String): String {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
-            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .header("Accept-Language", acceptLanguage)
             .header(
                 "Accept",
                 "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
             )
-            .header("Referer", "https://cn.bing.com/")
+            .header("Referer", if (url.contains("www.bing.com")) "https://www.bing.com/" else "https://cn.bing.com/")
             .build()
-        client.newCall(request).execute().use { resp ->
+        val call = client.newCall(request)
+        activeCall = call
+        try {
+        call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw BingSearchException("HTTP ${resp.code}")
             }
             return resp.body?.string()
                 ?: throw BingSearchException("返回内容为空")
+        }
+        } finally {
+            if (activeCall === call) activeCall = null
         }
     }
 

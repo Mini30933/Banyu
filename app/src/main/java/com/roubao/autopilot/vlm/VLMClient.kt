@@ -477,9 +477,19 @@ class VLMClient(
                 val toolProblem = tools != null &&
                     (bodyLower.contains("tool") || bodyLower.contains("function"))
                 val temperatureProblem = includeTemperature && bodyLower.contains("temperature")
+                // 只有报错明确指向思考参数（或未知参数）时才降级思考；
+                // 401/429/5xx 等无关错误绝不能把思考参数误降级掉并拉黑模型
+                val thinkingProblem = includeThinking && (
+                    bodyLower.contains("thinking") || bodyLower.contains("reasoning") ||
+                        bodyLower.contains("effort") || bodyLower.contains("budget") ||
+                        bodyLower.contains("enable_thinking") ||
+                        ((bodyLower.contains("unknown") || bodyLower.contains("unrecognized") ||
+                            bodyLower.contains("unsupported")) &&
+                            (bodyLower.contains("parameter") || bodyLower.contains("param") ||
+                                bodyLower.contains("field")))
+                    )
                 when {
-                    // 先怀疑思考参数（很多平台报错含糊），去掉重试，工具还在
-                    includeThinking -> {
+                    thinkingProblem && !toolProblem -> {
                         includeThinking = false
                         unsupportedThinkingModels.add(model)
                         continue
@@ -502,6 +512,14 @@ class VLMClient(
         Result.failure(lastException ?: Exception("Unknown error"))
     }
 
+    @Volatile
+    private var activeStreamCall: okhttp3.Call? = null
+
+    /** 停止按钮：中断正在进行的流式请求（已生成内容由上层保留） */
+    fun cancelStream() {
+        activeStreamCall?.cancel()
+    }
+
     private class StreamHttpException(val code: Int, val body: String) :
         Exception("HTTP $code")
 
@@ -513,7 +531,10 @@ class VLMClient(
         val streamClient = client.newBuilder()
             .readTimeout(300, TimeUnit.SECONDS)
             .build()
-        streamClient.newCall(request).execute().use { response ->
+        val call = streamClient.newCall(request)
+        activeStreamCall = call
+        try {
+        call.execute().use { response ->
             val body = response.body ?: throw Exception("接口返回为空")
             if (!response.isSuccessful) {
                 throw StreamHttpException(response.code, body.string())
@@ -622,6 +643,9 @@ class VLMClient(
             }
             return StreamOutcome(content, reasoning, calls)
         }
+        } finally {
+            if (activeStreamCall === call) activeStreamCall = null
+        }
     }
 
     private fun parseToolCalls(array: JSONArray?): List<ToolCall> {
@@ -684,8 +708,18 @@ class VLMClient(
                     return@withContext Result.success(extractContent(responseBody))
                 } else {
                     lastException = Exception(friendlyApiError(response.code, responseBody))
-                    // 思考参数被拒：去掉后重试，并记住该模型不支持
-                    if (includeThinking) {
+                    // 只有报错明确指向思考参数时才去掉重试并记住；无关错误不误降级
+                    val bodyLower = responseBody.lowercase()
+                    val thinkingProblem = includeThinking && (
+                        bodyLower.contains("thinking") || bodyLower.contains("reasoning") ||
+                            bodyLower.contains("effort") || bodyLower.contains("budget") ||
+                            bodyLower.contains("enable_thinking") ||
+                            ((bodyLower.contains("unknown") || bodyLower.contains("unrecognized") ||
+                                bodyLower.contains("unsupported")) &&
+                                (bodyLower.contains("parameter") || bodyLower.contains("param") ||
+                                    bodyLower.contains("field")))
+                        )
+                    if (thinkingProblem) {
                         includeThinking = false
                         unsupportedThinkingModels.add(model)
                     }
