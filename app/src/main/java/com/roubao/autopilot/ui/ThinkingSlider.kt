@@ -75,7 +75,7 @@ private fun particleCountAt(position: Float): Float = when {
 /**
  * 思考等级滑块：模仿 Codex 的推理强度滑条。
  * - 粗圆角胶囊轨道（30dp），填充色由滑块位置连续驱动：灰→蓝→紫→深紫渐变
- * - 旋钮是白色圆形钮，略大于轨道高度，带轻微阴影；轨道上有档位刻度小点（到达亮白、未到达暗色）
+ * - 旋钮是干净的纯白圆形钮，略大于轨道高度，无阴影无描边；轨道上有档位刻度小点（到达亮白、未到达暗色）
  * - 星尘粒子在填充段轨道内部流动，数量/速度随位置连续变化，带星光微闪与流星短尾；
  *   跨入 Max 时旋钮附近迸发一簇星光
  * - 五档 Off / Low / Medium / High / Max，拖动连续跟手，松手弹簧吸附
@@ -362,24 +362,7 @@ fun ThinkingSlider(
                     }
                 }
 
-                // 旋钮：白色圆形钮，轻微阴影；高档带当前色微光晕
-                if (position.value > 2.5f) {
-                    drawCircle(
-                        color = currentColor.copy(alpha = 0.35f),
-                        radius = thumbR + 3.dp.toPx(),
-                        center = Offset(thumbCenterX, centerY)
-                    )
-                }
-                drawCircle(
-                    color = Color.Black.copy(alpha = 0.06f),
-                    radius = thumbR + 1.dp.toPx(),
-                    center = Offset(thumbCenterX, centerY + 2.5.dp.toPx())
-                )
-                drawCircle(
-                    color = Color.Black.copy(alpha = 0.09f),
-                    radius = thumbR,
-                    center = Offset(thumbCenterX, centerY + 1.5.dp.toPx())
-                )
+                // 旋钮：干净的纯白圆形钮，无阴影、无描边、无光晕
                 drawCircle(
                     color = Color.White,
                     radius = thumbR,
