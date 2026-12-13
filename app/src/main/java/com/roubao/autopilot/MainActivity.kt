@@ -14,7 +14,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -324,15 +326,18 @@ class MainActivity : ComponentActivity() {
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(18.dp))
+                        // 日志区限高可滚动（2026-12-13 v1.21 教训）：notes 再长也挤不走底部按钮
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = Color.White.copy(alpha = 0.07f),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
                         ) {
                             Text(
                                 info.notes.ifBlank { "有新版本可用。" },
                                 color = colors.textPrimary, fontSize = 15.sp, lineHeight = 22.sp,
-                                modifier = Modifier.padding(16.dp)
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp)
                             )
                         }
                         Spacer(Modifier.height(20.dp))
