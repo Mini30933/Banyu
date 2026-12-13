@@ -106,6 +106,17 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_SESSION_ID = "open_session_id"
     }
 
+    // App 前后台登记：生成在后台完成时发完成通知，前台则不打扰
+    override fun onStart() {
+        super.onStart()
+        com.roubao.autopilot.ui.GenerationManager.appInForeground = true
+    }
+
+    override fun onStop() {
+        com.roubao.autopilot.ui.GenerationManager.appInForeground = false
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

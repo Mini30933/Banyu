@@ -127,6 +127,16 @@
                 android:value="scheduled_tasks_keep_alive" />
         </service>
 
+        <!-- 生成回复前台服务（生成中切页/退后台不中断） -->
+        <service
+            android:name=".schedule.GenerationService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="chat_generation" />
+        </service>
+
         <!-- 定时任务闹钟接收 -->
         <receiver
             android:name=".schedule.ScheduledTaskReceiver"

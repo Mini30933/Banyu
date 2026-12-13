@@ -113,6 +113,8 @@ import com.roubao.autopilot.ui.enterOnce
 import com.roubao.autopilot.ui.iosPressScale
 import com.roubao.autopilot.ui.launchRect
 import com.roubao.autopilot.ui.rememberSeenKeys
+import com.roubao.autopilot.ui.ChatRuntime
+import com.roubao.autopilot.ui.GenerationManager
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.vlm.VLMClient
 import kotlinx.coroutines.CancellationException
@@ -192,13 +194,18 @@ val colors = BaoziTheme.colors
 val context = LocalContext.current
 val repository = remember { ChatRepository(context)}
 
-var sessions by remember { mutableStateOf(repository.loadSessions())}
-var currentId by remember {
-mutableStateOf(
-repository.getCurrentSessionId()?.takeIf { id -> sessions.any { it.id == id}}
+// 会话/消息状态在 App 级单例 ChatRuntime 里：切设置页、退出 App（不划后台）
+// 都不丢，生成在后台继续，回来直接续上同一份状态。进程存活期间只从落盘初始化一次。
+var sessions by ChatRuntime::sessions
+var currentId by ChatRuntime::currentId
+var messages by ChatRuntime::messages
+var summary by ChatRuntime::summary
+var coveredCount by ChatRuntime::coveredCount
+if (!ChatRuntime.initialized) {
+ChatRuntime.initialized = true
+sessions = repository.loadSessions()
+currentId = repository.getCurrentSessionId()?.takeIf { id -> sessions.any { it.id == id}}
 ?: sessions.maxByOrNull { it.updatedAt}?.id
-)
-}
 // 首次进入且没有任何会话时，建一个空会话
 if (sessions.isEmpty()) {
 val created = ChatSession()
@@ -207,20 +214,23 @@ currentId = created.id
 repository.saveSessions(sessions)
 repository.setCurrentSessionId(created.id)
 }
+val initSession = sessions.firstOrNull { it.id == currentId}?: sessions.first()
+messages = initSession.messages
+summary = initSession.summary
+coveredCount = initSession.coveredCount
+}
 
 val currentSession = sessions.firstOrNull { it.id == currentId}?: sessions.first()
-var messages by remember { mutableStateOf(currentSession.messages)}
-var summary by remember { mutableStateOf(currentSession.summary)}
-var coveredCount by remember { mutableStateOf(currentSession.coveredCount)}
 var compressing by remember { mutableStateOf(false)}
 var compressNote by remember { mutableStateOf<String?>(null)}
 var compressBypass by remember { mutableStateOf(false)}
 var inputText by remember { mutableStateOf("")}
-var isSending by remember { mutableStateOf(false)}
-// 当前生成任务与客户端（右下角停止按钮用：取消协程 + 中断网络请求）
-var sendJob by remember { mutableStateOf<Job?>(null)}
-var activeClient by remember { mutableStateOf<VLMClient?>(null)}
-var stopRequested by remember { mutableStateOf(false)}
+// 生成状态在 App 级 GenerationManager：协程跑在 App 作用域，不绑页面生命周期，
+// 切设置页/退后台/息屏都不中断；停止按钮仍通过这里取消协程 + 中断网络请求
+var isSending by GenerationManager::isSending
+var sendJob by GenerationManager::job
+var activeClient by GenerationManager::activeClient
+var stopRequested by GenerationManager::stopRequested
 var followBottom by remember { mutableStateOf(true)}
 var showThinkingPanel by remember { mutableStateOf(false)}
 var menuTargetIndex by remember { mutableStateOf<Int?>(null)}
@@ -228,16 +238,17 @@ var selectTextIndex by remember { mutableStateOf<Int?>(null)}
 var usageTargetIndex by remember { mutableStateOf<Int?>(null)}
 var editingIndex by remember { mutableStateOf<Int?>(null)}
 var finishedDot by remember { mutableStateOf(false)}
-// 流式输出的中间状态（边生成边显示，完成后落成正式消息）
-var streamingContent by remember { mutableStateOf("")}
-var streamingReasoning by remember { mutableStateOf("")}
-var searchingNote by remember { mutableStateOf<String?>(null)}
-var streamingSources by remember { mutableStateOf<List<String>>(emptyList()) }
+// 流式输出的中间状态（边生成边显示，完成后落成正式消息；同样在 GenerationManager，
+// 页面重建后实时进度无缝续上）
+var streamingContent by GenerationManager::streamingContent
+var streamingReasoning by GenerationManager::streamingReasoning
+var searchingNote by GenerationManager::searchingNote
+var streamingSources by GenerationManager::streamingSources
 var pendingImage by remember { mutableStateOf<String?>(null)}
-val listState = rememberLazyListState()
+val listState = ChatRuntime.listState
 val scope = rememberCoroutineScope()
 // 已播过入场动画的消息 key（切会话即重置；滚出再滚回不再重播）
-val seenMessageKeys = rememberSeenKeys()
+val seenMessageKeys = ChatRuntime.seenMessageKeys
 val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
 if (uri != null) {
 scope.launch {
@@ -296,9 +307,19 @@ compressBypass = false
 repository.setCurrentSessionId(target.id)
 }
 
-// 定时任务通知点击：重新加载会话并切到结果会话
+// 对话页可见性：生成在用户不在本页时完成，回来亮回到底部红点
+DisposableEffect(Unit) {
+GenerationManager.chatVisible = true
+if (GenerationManager.finishedUnseen) {
+finishedDot = true
+GenerationManager.finishedUnseen = false
+}
+onDispose { GenerationManager.chatVisible = false }
+}
+
+// 定时任务通知点击：重新加载会话并切到结果会话（生成中不重载，避免冲掉内存状态）
 LaunchedEffect(openSessionId) {
-if (openSessionId != null && openSessionId != currentId) {
+if (openSessionId != null && openSessionId != currentId && !isSending) {
 sessions = repository.loadSessions()
 switchSession(openSessionId)
 }
@@ -853,7 +874,7 @@ messages = messages + ChatMessage(
 persist()
 // 操控结束后让角色接着聊一句（这次不再触发操控）
 stopRequested = false
-sendJob = scope.launch {
+GenerationManager.launch(context) {
 isSending = true
 try {
 requestReply(buildClient(), allowControl = false)
@@ -942,9 +963,12 @@ followBottom = false
 
 // 打开或切换到某个会话时，直接定位到最底部（一步到位，不走滚动动画）
 LaunchedEffect(currentId) {
+if (ChatRuntime.lastOpenedSessionId != currentId) {
+ChatRuntime.lastOpenedSessionId = currentId
 followBottom = true
 if (messages.isNotEmpty()) {
 listState.scrollToItem(messages.size - 1, Int.MAX_VALUE)
+}
 }
 }
 
@@ -964,7 +988,7 @@ scrollToBottomSmooth()
 // 启动一轮生成（发送/重新生成共用）
 fun launchReply() {
 stopRequested = false
-sendJob = scope.launch {
+GenerationManager.launch(context) {
 isSending = true
 try {
 val client = buildClient()
@@ -974,7 +998,8 @@ isSending = false
 sendJob = null
 activeClient = null
 // 输出完毕：用户不在底部才亮红点，在底部看着则视为已读
-if (!isNearBottom()) finishedDot = true
+// （页面已销毁时 isNearBottom 不可信，由 finishedUnseen 在回来时补亮）
+if (GenerationManager.chatVisible && !isNearBottom()) finishedDot = true
 }
 }
 }
