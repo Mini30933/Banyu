@@ -9,6 +9,7 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-purple)
+[![Featured in awesome-ai-companion](https://img.shields.io/badge/Featured%20in-awesome--ai--companion-ff69b4)](https://github.com/DasterProkio/awesome-ai-companion)
 
 📮 **联系作者**：[Mini30933@qq.com](mailto:Mini30933@qq.com) —— 使用问题、建议、合作都欢迎来信
 
