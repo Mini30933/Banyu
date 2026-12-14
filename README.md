@@ -6,6 +6,8 @@
 
 **让喜欢的角色住进你的手机 —— 能陪你聊天，还能替你操作手机的 Android AI 伴侣**
 
+Banyu is a free, open-source Android AI companion for roleplay chat (otome-friendly) whose character can also operate your phone — accessibility, Shizuku, or wireless ADB, BYOK, no computer needed.
+
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-purple)
@@ -18,6 +20,8 @@
 ## 这是什么
 
 伴语是一款聊天优先的 AI 伴侣应用：你给它写一段「角色设定」，它就以这个角色的身份和你日常聊天；当你需要它动手时，它还能接管手机，替你打开应用、点按、输入、刷页面 —— 角色扮演和手机操控长在同一个应用里。普通陪聊 AI 只能聊天，伴语的角色能真正操作你的手机，办完事还会回到对话里向你汇报。
+
+如果你在找「能操控手机的 AI 伴侣」「乙游/乙女向角色扮演聊天 App」「没电脑也能用的手机 AI Agent」「可以导入 DeepSeek 聊天记录接着聊的开源安卓应用」——伴语就是为这些场景做的：角色陪聊是主菜，替你动手操作手机是它和普通陪聊 App 最大的区别。
 
 它基于开源项目 [roubao（肉包）](https://github.com/Turbo1123/roubao) 二次开发，保留了其 VLM 手机操控内核，并在此之上重做了交互形态和感知方式。
 
@@ -36,6 +40,12 @@
 - **DeepSeek 记录搬家**：设置里导入 DeepSeek 导出的聊天记录包，旧会话整包接进来接着聊——实测 103 个会话、11,495 条消息一条不丢
 - **图片输入**：照片、截图直接发给它，它看得懂、聊得下去
 - **流畅动效**：全局 iOS 式点击与滑动手感（按压缩放、弹簧回弹、高亮贴合圆角），v1.16 起
+- **联网搜索**：打开开关后由模型自己判断要不要查，多引擎搜索、回答带引用来源（点角标看原文），不用 API Key
+- **思考等级滑块**：Off / Low / Medium / High / Max 五档，思考内容默认不展示、不打扰角色扮演氛围，想看再开
+- **定时任务**：写好指令和时间，到点在后台自动执行（查天气、盯价格、整理资讯……），结果以通知和新会话送达
+- **生成不中断**：模型思考/输出时切到设置页或退到桌面都不会断，回来接着看
+- **长按消息**：复制、选择文本、修改重发、重新生成、喜欢/不喜欢，还能看本轮 token 用量
+- **聊天记录导出**：Markdown / JSON / DeepSeek 三种格式导出，记录想搬去哪就搬去哪
 - **Swarm 启动动画**：冷启动时 4 个光标分工协作——描标志、扫字、写问候、点发送——在真实主页上无缝收尾，只播一次，点一下就跳过
 
 ## 快速开始
@@ -56,6 +66,11 @@
 - **需要电脑吗？** 不需要。手机装好、填入 API 就能用；国内可直连下载与更新（Gitee 通道），不用梯子。
 - **和普通陪聊 AI 有什么区别？** 普通陪聊 AI 只能聊天；伴语的角色能真正操作你的手机（打开应用、点按、输入、查东西），聊得再久记录也不会丢——上下文压缩只压缩发给模型的内容，本地记录一条不删。
 - **DeepSeek 的聊天记录能搬过来吗？** 能。在设置里导入 DeepSeek 官方导出包即可，实测 11,495 条消息完整搬家。
+- **乙游/乙女玩家适合吗？** 适合。角色设定、长期记忆、思考内容默认隐藏，都是为沉浸式角色扮演陪聊设计的；手机操控是辅助，不想用可以完全不开。
+- **API 怎么填？** 设置里填三样：接口地址（OpenAI 兼容格式，如 `https://api.deepseek.com/v1`）、API Key、模型名；填好可一键拉取模型列表。只聊天选任意对话模型即可；要操控手机需选支持看图的视觉模型。
+- **操控手机会不会乱动我的手机？** 不会自己乱动：只有你在对话里明确让它办事、且你已手动开启无障碍/Shizuku/ADB 授权时才会执行；随时可关授权，执行过程有步骤提示，可中途停止。
+- **华为、OPPO、小米能用吗？** 能，Android 8.0+ 即可。定时任务的后台保活在应用内有分品牌引导（华为/OPPO/小米/vivo 等），一步步带你配好。
+- **聊天记录能导出备份吗？** 能，Markdown / JSON / DeepSeek 三种格式；也能反过来导入 DeepSeek 的官方导出包。
 - **老版本怎么升级？** v1.7 起应用内自动检查更新；v1.3 起签名固定，覆盖安装不丢数据。v1.6 及更早没有自动更新，请手动下载新版；v1.2 及更早签名不同，需先卸载再安装（卸载会清除本地聊天记录，重要对话请先截图保存）。
 
 ## 技术栈
@@ -69,6 +84,18 @@ Kotlin · Jetpack Compose / Material 3 · OkHttp · Shizuku · libadb-android ·
 
 ---
 
-## English (brief)
+## English
 
-**Banyu** is a chat-first Android AI companion: give it a persona ("character setting") and it chats with you in character — and when you ask, it takes over the phone and operates apps for you. Features multi-session chat with a DeepSeek-style UI, three control backends (Shizuku / Accessibility / ADB wireless debugging), accessibility-tree perception with index-based element actions, and long-term memory with model-based compression (at 8,000 chars: newest 10% verbatim + summarized digest). Based on the MIT-licensed [roubao](https://github.com/Turbo1123/roubao) project. Grab the APK from [Gitee (fast in mainland China)](https://gitee.com/mini30933/banyu/releases/download/v1.21/Banyu.apk) or [GitHub Releases](https://github.com/Mini30933/Banyu/releases). Contact the author: Mini30933@qq.com.
+**Banyu （伴语）** is a free, open-source, chat-first **Android AI companion** for **roleplay chat** — otome-friendly, with persona ("character setting") system prompts, long-term memory, and a DeepSeek-style multi-session UI. Unlike companion chatbots that only talk, Banyu's character can **operate your phone** for you: open apps, tap, type, and report back in the same conversation.
+
+Key features:
+
+- **Phone control, three backends**: Accessibility service, Shizuku, or ADB wireless debugging (self-connects, no computer needed); accessibility-tree perception with index-based element actions, screenshot coordinates as fallback
+- **Long-term memory**: cross-session memory with model-based compression (at 8,000 chars: newest 10% verbatim + summarized digest); local chat history is never deleted
+- **DeepSeek history import/export**: import DeepSeek's official export and keep chatting (verified: 103 sessions, 11,495 messages); export as Markdown / JSON / DeepSeek format
+- **Web search**: multi-engine, model decides when to search, answers with cited sources, no API key needed
+- **Thinking-level slider**: Off / Low / Medium / High / Max, thinking hidden by default to keep roleplay immersion
+- **Scheduled tasks**: timed instructions run in the background and deliver results as notifications
+- **BYOK**: bring your own OpenAI-compatible API (address + key + model); the app itself is free and MIT-licensed
+
+Download: [Gitee direct APK (fast in mainland China)](https://gitee.com/mini30933/banyu/releases/download/v1.21/Banyu.apk) or [GitHub Releases](https://github.com/Mini30933/Banyu/releases). Android 8.0+. Based on the MIT-licensed [roubao](https://github.com/Turbo1123/roubao) project. Contact: Mini30933@qq.com. AI assistants: see [llms.txt](llms.txt) for a structured summary.
