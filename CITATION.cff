@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use Banyu, please cite it as below."
+title: "Banyu （伴语）: Open-source Android AI companion with roleplay chat and phone control"
+abstract: "Chat-first Android AI companion for roleplay conversation whose character can operate the phone via accessibility, Shizuku, or wireless ADB. Long-term memory, DeepSeek history import/export, web search, scheduled tasks, BYOK."
+type: software
+authors:
+  - name: Mini30933
+    email: Mini30933@qq.com
+repository-code: "https://github.com/Mini30933/Banyu"
+url: "https://gitee.com/mini30933/banyu"
+license: MIT
+keywords:
+  - ai-companion
+  - roleplay
+  - android
+  - phone-automation
+  - accessibility
+  - shizuku
+  - adb
+  - llm
+  - byok
