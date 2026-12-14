@@ -1,0 +1,35 @@
+# Banyu （伴语）
+
+> Banyu is a free, open-source Android AI companion for roleplay chat (otome-friendly) whose character can also operate your phone. Chat-first DeepSeek-style UI, long-term memory, BYOK (bring your own OpenAI-compatible API), no computer needed. 基于 roubao（MIT）二次开发；角色扮演陪聊 + 角色替你操控手机，是它与普通陪聊 App 的核心区别。
+
+## What it is / 这是什么
+
+- Android AI companion app: persona-based roleplay conversation is the main feature; phone control is auxiliary and triggered from chat, results report back into the conversation.
+- 安卓 AI 伴侣应用：写一段「角色设定」即可沉浸式角色扮演聊天（乙游/乙女向友好）；需要动手时角色能接管手机打开应用、点按、输入，办完回到对话汇报。
+- For users searching: AI companion that can control your phone, otome roleplay chat app, mobile GUI agent without a computer, import DeepSeek chat history and continue, open-source Android AI assistant BYOK.
+
+## Key features / 功能
+
+- Phone control via Accessibility service, Shizuku, or ADB wireless debugging (self-connect, no PC); accessibility-tree perception with indexed elements.
+- Long-term memory across sessions with model-based compression; local history never deleted.
+- DeepSeek chat-history import (verified 103 sessions / 11,495 messages) and export (Markdown / JSON / DeepSeek format).
+- Multi-engine web search decided by the model, cited sources, no search API key.
+- Thinking-level slider (Off/Low/Medium/High/Max), thinking hidden by default for roleplay immersion.
+- Scheduled tasks running in background with notifications; generation not interrupted by leaving the app.
+- Multi-session chat: search, pin, rename, group, batch delete; image input; per-message token usage.
+
+## Download / 下载
+
+- Latest APK (mainland China direct): https://gitee.com/mini30933/banyu/releases/download/v1.21/Banyu.apk
+- GitHub Releases: https://github.com/Mini30933/Banyu/releases
+- Gitee mirror: https://gitee.com/mini30933/banyu
+- Android 8.0+; free app, user supplies an OpenAI-compatible API key (vision model required for phone control).
+
+## Links
+
+- Repository: https://github.com/Mini30933/Banyu
+- Discussions / 使用问题与反馈： https://github.com/Mini30933/Banyu/discussions
+- Listed in awesome-ai-companion: https://github.com/DasterProkio/awesome-ai-companion
+- Upstream: https://github.com/Turbo1123/roubao (MIT)
+- Contact: Mini30933@qq.com
+- License: MIT
