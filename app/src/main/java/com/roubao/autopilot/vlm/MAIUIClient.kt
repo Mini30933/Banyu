@@ -2,9 +2,11 @@ package com.roubao.autopilot.vlm
 
 import android.graphics.Bitmap
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -37,6 +39,25 @@ class MAIUIClient(
         .retryOnConnectionFailure(true)
         .connectionPool(ConnectionPool(5, 1, TimeUnit.MINUTES))
         .build()
+
+    @Volatile
+    private var activeCall: Call? = null
+
+    fun cancelActiveRequest() {
+        activeCall?.cancel()
+    }
+
+    private fun executeTracked(request: Request): Pair<Int, String> {
+        val call = client.newCall(request)
+        activeCall = call
+        return try {
+            call.execute().use { response ->
+                response.code to (response.body?.string() ?: "")
+            }
+        } finally {
+            if (activeCall === call) activeCall = null
+        }
+    }
 
     // 对话历史
     private val historyImages = mutableListOf<String>()  // Base64 encoded images
@@ -132,10 +153,9 @@ For each function call, return the thinking process in <thinking> </thinking> ta
                     .post(requestBody.toString().toRequestBody("application/json".toMediaType()))
                     .build()
 
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string() ?: ""
+                val (responseCode, responseBody) = executeTracked(request)
 
-                if (response.isSuccessful) {
+                if (responseCode in 200..299) {
                     val json = JSONObject(responseBody)
                     val choices = json.getJSONArray("choices")
                     if (choices.length() > 0) {
@@ -162,8 +182,10 @@ For each function call, return the thinking process in <thinking> </thinking> ta
                         lastException = Exception("No response from model")
                     }
                 } else {
-                    lastException = Exception(friendlyApiError(response.code, responseBody))
+                    lastException = Exception(friendlyApiError(responseCode, responseBody))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 println("[MAIUIClient] Error on attempt $attempt: ${e.message}")
                 lastException = e

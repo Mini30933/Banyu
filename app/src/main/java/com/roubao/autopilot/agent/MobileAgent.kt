@@ -17,6 +17,9 @@ import com.roubao.autopilot.vlm.GUIOwlClient
 import com.roubao.autopilot.vlm.MAIUIClient
 import com.roubao.autopilot.vlm.VLMClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 
@@ -96,7 +100,24 @@ class MobileAgent(
             null
         }
         try {
-            return runInstructionInternal(instruction, maxSteps, useNotetaker)
+            val timeoutSeconds = SettingsManager(context).settings.value.autoTimeoutPauseSeconds
+            if (timeoutSeconds <= 0) {
+                return runInstructionInternal(instruction, maxSteps, useNotetaker)
+            }
+            return coroutineScope {
+                val job = async { runInstructionInternal(instruction, maxSteps, useNotetaker) }
+                try {
+                    withTimeout(timeoutSeconds * 1000L) { job.await() }
+                } catch (e: TimeoutCancellationException) {
+                    log("已自动超时暂停（${timeoutSeconds}秒）")
+                    OverlayService.update("已自动超时暂停")
+                    cancelActiveRequests()
+                    updateState { copy(isRunning = false) }
+                    job.cancel()
+                    OverlayService.hide(context)
+                    AgentResult(success = false, message = "已自动超时暂停（${timeoutSeconds}秒）")
+                }
+            }
         } finally {
             try {
                 if (wakeLock?.isHeld == true) {
@@ -1434,7 +1455,14 @@ class MobileAgent(
     /**
      * 停止执行
      */
+    private fun cancelActiveRequests() {
+        vlmClient?.cancelActiveRequest()
+        guiOwlClient?.cancelActiveRequest()
+        maiuiClient?.cancelActiveRequest()
+    }
+
     fun stop() {
+        cancelActiveRequests()
         OverlayService.hide(context)
         updateState { copy(isRunning = false) }
         // 通知 MainActivity 取消协程

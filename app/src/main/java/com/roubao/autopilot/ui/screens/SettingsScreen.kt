@@ -1,11 +1,19 @@
 package com.roubao.autopilot.ui.screens
 
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -40,9 +49,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -56,6 +68,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.roubao.autopilot.BuildConfig
+import com.roubao.autopilot.R
 import com.roubao.autopilot.controller.AccessibilityBridge
 import com.roubao.autopilot.controller.AdbBridge
 import com.roubao.autopilot.data.ApiProvider
@@ -83,6 +96,7 @@ fun SettingsScreen(
     onUpdateCachedModels: (List<String>) -> Unit,
     onUpdateThemeMode: (ThemeMode) -> Unit,
     onUpdateMaxSteps: (Int) -> Unit,
+    onUpdateAutoTimeoutPauseSeconds: (Int) -> Unit,
     onUpdateRootModeEnabled: (Boolean) -> Unit,
     onUpdateSuCommandEnabled: (Boolean) -> Unit,
     onUpdateControlMode: (ControlMode) -> Unit,
@@ -103,6 +117,8 @@ fun SettingsScreen(
     var showModelDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showMaxStepsDialog by remember { mutableStateOf(false) }
+    var showAutoTimeoutDialog by remember { mutableStateOf(false) }
+    var sponsorPreview by remember { mutableStateOf<SponsorCode?>(null) }
     var showBaseUrlDialog by remember { mutableStateOf(false) }
     var showShizukuHelpDialog by remember { mutableStateOf(false) }
     var showOverlayHelpDialog by remember { mutableStateOf(false) }
@@ -202,6 +218,16 @@ fun SettingsScreen(
                 title = "最大执行步数",
                 subtitle = "${settings.maxSteps} 步",
                 onClick = { showMaxStepsDialog = true }
+            )
+        }
+
+        // 自动超时暂停：预设或自定义秒数，作用于操控任务与定时任务
+        item {
+            SettingsItem(
+                icon = Icons.Default.Settings,
+                title = "自动超时暂停",
+                subtitle = if (settings.autoTimeoutPauseSeconds <= 0) "已关闭" else "${settings.autoTimeoutPauseSeconds} 秒",
+                onClick = { showAutoTimeoutDialog = true }
             )
         }
 
@@ -694,6 +720,15 @@ fun SettingsScreen(
             )
         }
 
+        // 赞助作者（设置页最下面）
+        item {
+            SettingsSection(title = "赞助作者")
+        }
+
+        item {
+            SponsorAuthorCard(onPreview = { sponsorPreview = it })
+        }
+
         // 底部间距
         item {
             Spacer(modifier = Modifier.height(32.dp))
@@ -721,6 +756,26 @@ fun SettingsScreen(
                 onUpdateMaxSteps(it)
                 showMaxStepsDialog = false
             }
+        )
+    }
+
+    // 自动超时暂停对话框
+    if (showAutoTimeoutDialog) {
+        AutoTimeoutPauseDialog(
+            currentSeconds = settings.autoTimeoutPauseSeconds,
+            onDismiss = { showAutoTimeoutDialog = false },
+            onConfirm = {
+                onUpdateAutoTimeoutPauseSeconds(it)
+                showAutoTimeoutDialog = false
+            }
+        )
+    }
+
+    // 赞助码大图预览（可保存到相册后用对应 App 扫码）
+    sponsorPreview?.let { code ->
+        SponsorCodeDialog(
+            code = code,
+            onDismiss = { sponsorPreview = null }
         )
     }
 
@@ -3005,6 +3060,343 @@ fun ContextLengthDialog(
         confirmButton = {
             TextButton(onClick = { onConfirm(if (text.isBlank()) 0 else (text.toIntOrNull()?.coerceIn(4000, 2000000) ?: manualLength)) }) {
                 Text("确定", color = colors.primary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.textSecondary)
+            }
+        }
+    )
+}
+
+
+/** 赞助码类型：设置页底部模块与大图预览共用。 */
+enum class SponsorCode(
+    val title: String,
+    val imageRes: Int,
+    val thumbnailRes: Int,
+    val aspectRatio: Float,
+    val fileName: String
+) {
+    ALIPAY("支付宝", R.drawable.sponsor_alipay, R.drawable.sponsor_alipay_thumb, 2f / 3f, "banyu_sponsor_alipay.jpg"),
+    WECHAT("微信赞赏", R.drawable.sponsor_wechat, R.drawable.sponsor_wechat_thumb, 1f, "banyu_sponsor_wechat.jpg")
+}
+
+/**
+ * 设置页最下面的「赞助作者」模块。
+ * 两张码并排完整显示（Fit，不裁切二维码），点开看大图并可保存到相册。
+ */
+@Composable
+fun SponsorAuthorCard(onPreview: (SponsorCode) -> Unit) {
+    val colors = BaoziTheme.colors
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 3.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.backgroundCard)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Star,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "请作者喝杯奶茶",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "伴语免费开源，赞助完全自愿。点开任意一张，用对应 App 扫码即可。",
+                        fontSize = 13.sp,
+                        color = colors.textSecondary,
+                        lineHeight = 19.sp
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SponsorCode.values().forEach { code ->
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(176.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (code == SponsorCode.ALIPAY) Color(0xFF1677FF)
+                                    else Color(0xFF1A1A1A)
+                                )
+                                .iosClickable(RoundedCornerShape(14.dp)) { onPreview(code) }
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = code.thumbnailRes),
+                                contentDescription = "${code.title}赞助码，点击放大",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = code.title,
+                            fontSize = 14.sp,
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SponsorCodeDialog(code: SponsorCode, onDismiss: () -> Unit) {
+    val colors = BaoziTheme.colors
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.backgroundCard,
+        title = { Text("${code.title}赞助", color = colors.textPrimary) },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Image(
+                    painter = painterResource(id = code.imageRes),
+                    contentDescription = "${code.title}赞助码",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(code.aspectRatio)
+                        .heightIn(max = 520.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "可以用另一台手机扫码；本机赞助时先保存到相册，再到${code.title}里选图扫码。",
+                    fontSize = 13.sp,
+                    color = colors.textSecondary,
+                    lineHeight = 19.sp
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val ok = saveSponsorCodeToGallery(context, code)
+                android.widget.Toast.makeText(
+                    context,
+                    if (ok) "已保存到相册" else "保存失败，请截图保存",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }) {
+                Text("保存到相册", color = colors.primary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", color = colors.textSecondary)
+            }
+        }
+    )
+}
+
+private fun saveSponsorCodeToGallery(context: Context, code: SponsorCode): Boolean {
+    return try {
+        val bitmap = BitmapFactory.decodeResource(context.resources, code.imageRes) ?: return false
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, code.fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/Banyu"
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = context.contentResolver.insert(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            values
+        ) ?: return false
+        val written = context.contentResolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+        } ?: false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            context.contentResolver.update(uri, values, null, null)
+        }
+        written
+    } catch (e: Exception) {
+        false
+    }
+}
+
+/**
+ * 自动超时暂停：关闭 / 30 / 60 / 120 / 300 秒预设，也可手动输入 5～3600 秒。
+ * 到时暂停当前操控任务或定时任务，避免卡住一直跑。
+ */
+@Composable
+fun AutoTimeoutPauseDialog(
+    currentSeconds: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    val colors = BaoziTheme.colors
+    var selected by remember { mutableStateOf(currentSeconds) }
+    var customText by remember {
+        mutableStateOf(
+            if (currentSeconds > 0 && currentSeconds !in listOf(30, 60, 120, 300)) {
+                currentSeconds.toString()
+            } else {
+                ""
+            }
+        )
+    }
+    val customSeconds = customText.toIntOrNull()
+    val customValid = customText.isBlank() || (customSeconds != null && customSeconds in 5..3600)
+    val effectiveSeconds = if (customText.isNotBlank()) customSeconds ?: -1 else selected
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.backgroundCard,
+        title = { Text("自动超时暂停", color = colors.textPrimary) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = "操控任务或定时任务运行超过设定时间还没结束时，自动暂停本次执行，避免卡住一直跑。选「关闭」则不限制时长。",
+                    fontSize = 14.sp,
+                    color = colors.textSecondary,
+                    lineHeight = 20.sp
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0 to "关闭", 30 to "30秒", 60 to "60秒").forEach { (value, label) ->
+                        val active = customText.isBlank() && selected == value
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selected = value
+                                    customText = ""
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) colors.primary else colors.backgroundInput
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 14.sp,
+                                color = if (active) Color.White else colors.textPrimary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(120 to "120秒", 300 to "300秒").forEach { (value, label) ->
+                        val active = customText.isBlank() && selected == value
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selected = value
+                                    customText = ""
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) colors.primary else colors.backgroundInput
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 14.sp,
+                                color = if (active) Color.White else colors.textPrimary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 10.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "自定义秒数",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.backgroundInput)
+                        .padding(horizontal = 14.dp, vertical = 13.dp)
+                ) {
+                    if (customText.isEmpty()) {
+                        Text(
+                            text = "输入秒数，例如 45",
+                            color = colors.textHint,
+                            fontSize = 14.sp
+                        )
+                    }
+                    BasicTextField(
+                        value = customText,
+                        onValueChange = { input ->
+                            customText = input.filter { it.isDigit() }.take(4)
+                        },
+                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp),
+                        cursorBrush = SolidColor(colors.primary),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = when {
+                        !customValid -> "请输入 5～3600 之间的整数秒数"
+                        effectiveSeconds <= 0 -> "当前选择：关闭自动超时暂停"
+                        else -> "当前选择：运行满 $effectiveSeconds 秒自动暂停"
+                    },
+                    fontSize = 13.sp,
+                    color = if (customValid) colors.textSecondary else colors.error
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(effectiveSeconds) },
+                enabled = customValid && effectiveSeconds >= 0
+            ) {
+                Text(
+                    "确定",
+                    color = if (customValid && effectiveSeconds >= 0) colors.primary else colors.textHint
+                )
             }
         },
         dismissButton = {

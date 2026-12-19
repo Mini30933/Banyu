@@ -29,6 +29,10 @@ data class ScheduledTask(
     val repeat: TaskRepeat = TaskRepeat.DAILY,
     val enabled: Boolean = true,
     val lastRunAt: Long = 0L,
+    /** 已认领执行的计划触发时刻；闹钟与兜底 Worker 用它精确去重。 */
+    val lastRunScheduledFor: Long = 0L,
+    val lastFinishedAt: Long = 0L,
+    val lastResult: String = "",
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val timeLabel: String get() = "%02d:%02d".format(hour, minute)
@@ -76,6 +80,9 @@ class ScheduledTaskRepository(context: Context) {
                     repeat = TaskRepeat.fromName(o.optString("repeat", null)),
                     enabled = o.optBoolean("enabled", true),
                     lastRunAt = o.optLong("lastRunAt", 0L),
+                    lastRunScheduledFor = o.optLong("lastRunScheduledFor", 0L),
+                    lastFinishedAt = o.optLong("lastFinishedAt", 0L),
+                    lastResult = o.optString("lastResult", ""),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             }
@@ -95,10 +102,14 @@ class ScheduledTaskRepository(context: Context) {
                 put("repeat", t.repeat.name)
                 put("enabled", t.enabled)
                 put("lastRunAt", t.lastRunAt)
+                put("lastRunScheduledFor", t.lastRunScheduledFor)
+                put("lastFinishedAt", t.lastFinishedAt)
+                put("lastResult", t.lastResult)
                 put("createdAt", t.createdAt)
             })
         }
-        prefs.edit().putString("tasks_json", array.toString()).apply()
+        // 定时任务认领状态必须落盘后再执行；进程被杀也不能丢去重标记。
+        prefs.edit().putString("tasks_json", array.toString()).commit()
     }
 
     fun upsert(task: ScheduledTask): List<ScheduledTask> {

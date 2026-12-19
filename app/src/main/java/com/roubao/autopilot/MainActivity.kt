@@ -501,6 +501,7 @@ class MainActivity : ComponentActivity() {
                                 onUpdateCachedModels = { settingsManager.updateCachedModels(it) },
                                 onUpdateThemeMode = { settingsManager.updateThemeMode(it) },
                                 onUpdateMaxSteps = { settingsManager.updateMaxSteps(it) },
+                                onUpdateAutoTimeoutPauseSeconds = { settingsManager.updateAutoTimeoutPauseSeconds(it) },
                                 onUpdateRootModeEnabled = { settingsManager.updateRootModeEnabled(it) },
                                 onUpdateSuCommandEnabled = { settingsManager.updateSuCommandEnabled(it) },
                                 onUpdateControlMode = { settingsManager.updateControlMode(it) },

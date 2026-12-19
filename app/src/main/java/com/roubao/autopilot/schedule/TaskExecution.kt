@@ -10,6 +10,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkerParameters
 import com.roubao.autopilot.MainActivity
 import com.roubao.autopilot.R
@@ -20,20 +22,44 @@ import com.roubao.autopilot.data.SearchRegion
 import com.roubao.autopilot.data.SettingsManager
 import com.roubao.autopilot.data.WebSearch
 import com.roubao.autopilot.vlm.VLMClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
-/** 精确闹钟到点：转交 Worker 执行（广播里不做长耗时工作）。 */
+/** 精确闹钟到点：转交加急 Worker 执行（广播里不做长耗时工作）。 */
 class ScheduledTaskReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val taskId = intent.getStringExtra(TaskScheduler.EXTRA_TASK_ID) ?: return
+        var scheduledFor = intent.getLongExtra(TaskScheduler.EXTRA_SCHEDULED_FOR, 0L)
+        if (scheduledFor == 0L) {
+            // 兼容旧版已排下的闹钟：触发时刻就是当前分钟的整点。
+            scheduledFor = System.currentTimeMillis() / 60_000L * 60_000L
+        }
         val request = androidx.work.OneTimeWorkRequestBuilder<ScheduledTaskWorker>()
-            .setInputData(androidx.work.workDataOf(TaskScheduler.EXTRA_TASK_ID to taskId))
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .setInputData(
+                androidx.work.workDataOf(
+                    TaskScheduler.EXTRA_TASK_ID to taskId,
+                    TaskScheduler.EXTRA_SCHEDULED_FOR to scheduledFor,
+                    TaskScheduler.EXTRA_MANUAL to false
+                )
+            )
             .build()
-        androidx.work.WorkManager.getInstance(context).enqueue(request)
+        // 等 WorkManager 真正落盘再结束广播，避免进程刚被闹钟拉起就被系统回收。
+        val pending = goAsync()
+        val operation = androidx.work.WorkManager.getInstance(context).enqueue(request)
+        operation.result.addListener(
+            { pending.finish() },
+            Executors.newSingleThreadExecutor()
+        )
     }
 }
 
@@ -59,22 +85,21 @@ class WatchdogWorker(context: Context, params: WorkerParameters) :
         val repo = ScheduledTaskRepository(ctx)
         val now = System.currentTimeMillis()
         repo.load().filter { it.enabled }.forEach { task ->
-            // 上次应触发时间已过且没跑过（错过 10 分钟以上、6 小时以内）→ 补跑
             val cal = java.util.Calendar.getInstance().apply {
                 set(java.util.Calendar.HOUR_OF_DAY, task.hour)
                 set(java.util.Calendar.MINUTE, task.minute)
                 set(java.util.Calendar.SECOND, 0)
                 set(java.util.Calendar.MILLISECOND, 0)
             }
-            var due = cal.timeInMillis
-            if (due > now) due -= 24 * 60 * 60 * 1000L
+            if (cal.timeInMillis > now) cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+            val due = cal.timeInMillis
             val missed = due in (now - 6 * 60 * 60 * 1000L)..(now - 10 * 60 * 1000L)
-            val notRun = task.lastRunAt < due
+            val notRun = task.lastRunAt < due && task.lastRunScheduledFor < due
             val dayOk = task.repeat != TaskRepeat.WEEKDAY ||
                 cal.get(java.util.Calendar.DAY_OF_WEEK) in
                 java.util.Calendar.MONDAY..java.util.Calendar.FRIDAY
             if (missed && notRun && dayOk) {
-                TaskScheduler.runNow(ctx, task.id)
+                TaskScheduler.runNow(ctx, task.id, scheduledFor = due)
             }
         }
         TaskScheduler.rescheduleAll(ctx)
@@ -90,40 +115,139 @@ class WatchdogWorker(context: Context, params: WorkerParameters) :
 class ScheduledTaskWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
 
+    @Volatile
+    private var activeClient: VLMClient? = null
+
+    companion object {
+        private val claimLock = Any()
+        private val runningTaskIds = mutableSetOf<String>()
+    }
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val taskId = inputData.getString(TaskScheduler.EXTRA_TASK_ID) ?: "scheduled"
+        TaskNotifier.ensureChannel(applicationContext)
+        val notification = NotificationCompat.Builder(
+            applicationContext, TaskNotifier.CHANNEL_ID
+        )
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("定时任务执行中")
+            .setContentText("正在联网搜索并整理结果…")
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        return ForegroundInfo(taskId.hashCode() xor 0x5a5a, notification)
+    }
+
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         val taskId = inputData.getString(TaskScheduler.EXTRA_TASK_ID) ?: return Result.failure()
-        val manual = inputData.getBoolean("manual", false)
+        val manual = inputData.getBoolean(TaskScheduler.EXTRA_MANUAL, false)
+        var scheduledFor = inputData.getLong(TaskScheduler.EXTRA_SCHEDULED_FOR, 0L)
+        if (!manual && scheduledFor == 0L) {
+            scheduledFor = System.currentTimeMillis() / 60_000L * 60_000L
+        }
         val repo = ScheduledTaskRepository(ctx)
-        val task = repo.find(taskId) ?: return Result.failure()
-        if (!task.enabled && !manual) return Result.success()
-
-        // 去重：闹钟与 WorkManager 兜底同一分钟都触发时只跑一次
         val now = System.currentTimeMillis()
-        if (!manual && now - task.lastRunAt < 10 * 60 * 1000L && task.lastRunAt > 0L) {
-            TaskScheduler.schedule(ctx, task)
-            return Result.success()
-        }
-        val running = task.copy(lastRunAt = now)
-        repo.upsert(running)
-        // 先排下一次，再执行，避免执行耗时/失败影响后续排期
-        TaskScheduler.schedule(ctx, running)
 
-        val settings = SettingsManager(ctx).settings.value
-        if (settings.apiKey.isBlank() || settings.baseUrl.isBlank() || settings.model.isBlank()) {
-            TaskNotifier.notify(
-                ctx, task,
-                title = "定时任务没跑起来",
-                body = "还没配置模型（设置里填好 API Key 和模型后，下次会自动执行）",
-                sessionId = null
+        // 原子认领这一次触发：闹钟与兜底 Worker 谁先到谁执行，另一个直接退出。
+        // 不再用“10 分钟内跑过就跳过”的粗去重——试运行后改到几分钟后，
+        // 或把任务改到临近时间，旧逻辑都会误杀真正的定时触发。
+        val task = synchronized(claimLock) {
+            val latest = repo.find(taskId) ?: return Result.success()
+            if (!latest.enabled && !manual) return Result.success()
+            if (!manual && latest.lastRunScheduledFor == scheduledFor) {
+                return Result.success()
+            }
+            if (!runningTaskIds.add(taskId)) return Result.success()
+            val claimed = if (manual) {
+                latest.copy(lastResult = "试运行中", lastFinishedAt = 0L)
+            } else {
+                latest.copy(
+                    lastRunAt = now,
+                    lastRunScheduledFor = scheduledFor,
+                    lastResult = "执行中",
+                    lastFinishedAt = 0L
+                )
+            }
+            repo.upsert(claimed)
+            claimed
+        }
+
+        try {
+            // 先排下一次，再执行。兜底 Worker 唯一名带触发时刻，
+            // 排下一次不会再把正在执行的自己取消掉。
+            if (!manual) TaskScheduler.schedule(ctx, task)
+
+            // 尽量前台化执行，避免国产系统在搜索/等模型时把进程清掉。
+            try {
+                setForeground(getForegroundInfo())
+            } catch (_: Exception) {
+                // 后台启动前台服务被系统拒绝时仍继续普通 Worker 执行。
+            }
+
+            val settings = SettingsManager(ctx).settings.value
+            if (settings.apiKey.isBlank() || settings.baseUrl.isBlank() || settings.model.isBlank()) {
+                recordResult(ctx, taskId, "失败：还没配置模型")
+                TaskNotifier.notify(
+                    ctx, task,
+                    title = "定时任务没跑起来",
+                    body = "还没配置模型（设置里填好 API Key 和模型后，下次会自动执行）",
+                    sessionId = null
+                )
+                return Result.success()
+            }
+
+            val timeoutSeconds = settings.autoTimeoutPauseSeconds
+            if (timeoutSeconds <= 0) {
+                return executeTask(ctx, task, settings)
+            }
+            return coroutineScope {
+            val job = async { executeTask(ctx, task, settings) }
+            try {
+                withTimeout(timeoutSeconds * 1000L) { job.await() }
+            } catch (e: TimeoutCancellationException) {
+                WebSearch.cancelActive()
+                activeClient?.cancelActiveRequest()
+                job.cancel()
+                recordResult(ctx, taskId, "已自动超时暂停（${timeoutSeconds}秒）")
+                TaskNotifier.notify(
+                    ctx, task,
+                    title = "定时任务已自动超时暂停",
+                    body = "运行满 ${timeoutSeconds} 秒还没结束，本次已暂停；下一次仍会按计划执行。",
+                    sessionId = null
+                )
+                Result.success()
+            }
+            }
+        } finally {
+            synchronized(claimLock) { runningTaskIds.remove(taskId) }
+        }
+    }
+
+    private fun recordResult(context: Context, taskId: String, result: String) {
+        synchronized(claimLock) {
+            val repo = ScheduledTaskRepository(context)
+            val latest = repo.find(taskId) ?: return
+            repo.upsert(
+                latest.copy(
+                    lastFinishedAt = System.currentTimeMillis(),
+                    lastResult = result
+                )
             )
-            return Result.success()
         }
+    }
 
+    private suspend fun executeTask(
+        ctx: Context,
+        task: ScheduledTask,
+        settings: com.roubao.autopilot.data.AppSettings
+    ): Result {
         return try {
             val outcome = try {
                 WebSearch.init(ctx)
                 WebSearch.search(task.instruction, SearchRegion.INTL, maxResults = 8)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 null // 搜索失败不阻断：让模型按已有知识回答，并在结果里注明
             }
@@ -148,6 +272,7 @@ class ScheduledTaskWorker(context: Context, params: WorkerParameters) :
                 })
             }
             val client = VLMClient(settings.apiKey, settings.baseUrl, settings.model)
+                .also { activeClient = it }
             val answer = client.chatCompletion(messages, temperature = 0.7)
                 .getOrElse { throw it }
 
@@ -167,6 +292,7 @@ class ScheduledTaskWorker(context: Context, params: WorkerParameters) :
             chatRepo.saveSessions(listOf(session) + chatRepo.loadSessions())
             chatRepo.setCurrentSessionId(session.id)
 
+            recordResult(ctx, task.id, "已完成")
             TaskNotifier.notify(
                 ctx, task,
                 title = "定时任务完成 · ${task.timeLabel}",
@@ -174,7 +300,10 @@ class ScheduledTaskWorker(context: Context, params: WorkerParameters) :
                 sessionId = session.id
             )
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            recordResult(ctx, task.id, "失败：${e.message?.take(60) ?: "未知错误"}")
             TaskNotifier.notify(
                 ctx, task,
                 title = "定时任务执行失败 · ${task.timeLabel}",
@@ -187,7 +316,7 @@ class ScheduledTaskWorker(context: Context, params: WorkerParameters) :
 }
 
 object TaskNotifier {
-    private const val CHANNEL_ID = "banyu_scheduled_tasks"
+    const val CHANNEL_ID = "banyu_scheduled_tasks"
 
     fun notify(context: Context, task: ScheduledTask, title: String, body: String, sessionId: String?) {
         ensureChannel(context)

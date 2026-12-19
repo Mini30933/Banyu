@@ -3,8 +3,10 @@ package com.roubao.autopilot.vlm
 import android.graphics.Bitmap
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -67,6 +69,26 @@ class VLMClient(
         .retryOnConnectionFailure(true)
         .connectionPool(ConnectionPool(5, 1, TimeUnit.MINUTES))
         .build()
+
+    @Volatile
+    private var activeCall: Call? = null
+
+    /** 自动超时暂停 / 用户停止时，中断正在等待的模型请求，避免阻塞调用拖住取消。 */
+    fun cancelActiveRequest() {
+        activeCall?.cancel()
+    }
+
+    private fun executeTracked(request: Request): Pair<Int, String> {
+        val call = client.newCall(request)
+        activeCall = call
+        return try {
+            call.execute().use { response ->
+                response.code to (response.body?.string() ?: "")
+            }
+        } finally {
+            if (activeCall === call) activeCall = null
+        }
+    }
 
     companion object {
         private const val MAX_RETRIES = 3
@@ -291,14 +313,15 @@ class VLMClient(
                     .post(requestBody.toString().toRequestBody("application/json".toMediaType()))
                     .build()
 
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string() ?: ""
+                val (responseCode, responseBody) = executeTracked(request)
 
-                if (response.isSuccessful) {
+                if (responseCode in 200..299) {
                     return@withContext Result.success(extractContent(responseBody))
                 } else {
-                    lastException = Exception(friendlyApiError(response.code, responseBody))
+                    lastException = Exception(friendlyApiError(responseCode, responseBody))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: UnknownHostException) {
                 // DNS 解析失败，重试
                 println("[VLMClient] DNS 解析失败，重试 $attempt/$MAX_RETRIES...")
@@ -365,14 +388,15 @@ class VLMClient(
                     .post(requestBody.toString().toRequestBody("application/json".toMediaType()))
                     .build()
 
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string() ?: ""
+                val (responseCode, responseBody) = executeTracked(request)
 
-                if (response.isSuccessful) {
+                if (responseCode in 200..299) {
                     return@withContext Result.success(extractContent(responseBody))
                 } else {
-                    lastException = Exception(friendlyApiError(response.code, responseBody))
+                    lastException = Exception(friendlyApiError(responseCode, responseBody))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: UnknownHostException) {
                 println("[VLMClient] DNS 解析失败，重试 $attempt/$MAX_RETRIES...")
                 lastException = e
@@ -733,13 +757,12 @@ class VLMClient(
                     .post(requestBody.toString().toRequestBody("application/json".toMediaType()))
                     .build()
 
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string() ?: ""
+                val (responseCode, responseBody) = executeTracked(request)
 
-                if (response.isSuccessful) {
+                if (responseCode in 200..299) {
                     return@withContext Result.success(extractContent(responseBody))
                 } else {
-                    lastException = Exception(friendlyApiError(response.code, responseBody))
+                    lastException = Exception(friendlyApiError(responseCode, responseBody))
                     // 只有报错明确指向思考参数时才去掉重试并记住；无关错误不误降级
                     val bodyLower = responseBody.lowercase()
                     val thinkingProblem = includeThinking && (
@@ -760,6 +783,8 @@ class VLMClient(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastException = e
             }

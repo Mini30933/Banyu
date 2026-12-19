@@ -94,6 +94,7 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val hasSeenOnboarding: Boolean = false,
     val maxSteps: Int = 25,
+    val autoTimeoutPauseSeconds: Int = 0,  // 自动超时暂停秒数，0 = 关闭；作用于操控任务与定时任务
     val cloudCrashReportEnabled: Boolean = false,
     val rootModeEnabled: Boolean = false,
     val suCommandEnabled: Boolean = false,
@@ -242,6 +243,7 @@ class SettingsManager(context: Context) {
             themeMode = themeMode,
             hasSeenOnboarding = prefs.getBoolean("has_seen_onboarding", false),
             maxSteps = prefs.getInt("max_steps", 25),
+            autoTimeoutPauseSeconds = prefs.getInt("auto_timeout_pause_seconds", 0),
             cloudCrashReportEnabled = prefs.getBoolean("cloud_crash_report_enabled", false),
             rootModeEnabled = prefs.getBoolean("root_mode_enabled", false),
             suCommandEnabled = prefs.getBoolean("su_command_enabled", false),
@@ -373,6 +375,12 @@ class SettingsManager(context: Context) {
         val validSteps = maxSteps.coerceIn(5, 100) // 限制范围 5-100
         prefs.edit().putInt("max_steps", validSteps).apply()
         _settings.value = _settings.value.copy(maxSteps = validSteps)
+    }
+
+    fun updateAutoTimeoutPauseSeconds(seconds: Int) {
+        val validSeconds = if (seconds <= 0) 0 else seconds.coerceIn(5, 3600)
+        prefs.edit().putInt("auto_timeout_pause_seconds", validSeconds).apply()
+        _settings.value = _settings.value.copy(autoTimeoutPauseSeconds = validSeconds)
     }
 
     fun updateCloudCrashReportEnabled(enabled: Boolean) {
@@ -532,6 +540,9 @@ fun AppSettings.contextSourceFor(model: String): String = when {
  * 2026-12-10 补 Meta Muse 家族（Wonder/Spark/Ember 全系 1,048,576，Ember 1.1 于 12-08 发布；Spark 须先于讯飞 spark 规则匹配），
  * 2026-12-11 补中国电信星辰 Xing4.1（官方原生 1M，11-23 开源、基线漏收）与微软 MAI Code（官方模型卡 1,050,000）；
  * 同日晚间做厂商前缀审计：Kimi 规则须先于 moonshot 兜底（moonshotai/kimi-k3 此前被低估约 8 倍），豆包旧快照补点号写法；
+ * 2026-12-20 发版前复查：DeepSeek V4.1-Flash-1214 与 Gemini Helium 已被现有家族规则覆盖；
+ * 新增 Mistral 5 Flash/Nano、Meta Muse Glimmer 1.5、Prime Intellect INTELLECT-4。
+ * MAI Code 2.1 仍无微软官方上下文值、Grok 4.8 仍未发布，均不收录。
  * 官方只写 K/M 简写者按其记法换算。
  * 查不到官方值的型号不收录（走接口读取或默认值）。
  */
@@ -626,7 +637,8 @@ fun builtinContextTokens(model: String): Int? {
         "grok-4-fast" in m -> 2000000
         "grok-4" in m -> 256000
         "grok" in m -> 131072
-        // Mistral（官方模型卡：Large 4 max_context_length=1048576，部分服务商路由上限更低）
+        // Mistral（官方模型卡：Large 4 max_context_length=1048576；Mistral 5 Flash/Nano 官方记 1M）
+        "mistral-5" in m -> 1000000
         "mistral-large-4" in m -> 1048576
         "mistral-medium-2508" in m -> 128000
         "mistral-large" in m -> 256000
@@ -672,6 +684,8 @@ fun builtinContextTokens(model: String): Int? {
         "muse-wonder" in m -> 1048576
         "muse-spark" in m -> 1048576
         "muse-ember" in m -> 1048576
+        "muse-glimmer-1.5" in m -> 1048576
+        "muse-glimmer-1-5" in m -> 1048576
         // 讯飞星火 Spark（xfyun.cn 文档：输入 content 累计上限口径）
         "pro-128k" in m -> 131072
         "max-32k" in m -> 32768
@@ -682,6 +696,8 @@ fun builtinContextTokens(model: String): Int? {
         "xing4.1" in m -> 1000000
         // Microsoft MAI Code（官方模型卡 2026-11-17：1,050,000，输入上限 922,000；现于 Copilot，OpenRouter 等已宣布跟进）
         "mai-code" in m -> 1050000
+        // Prime Intellect INTELLECT-4（官方模型卡：1M tokens）
+        "intellect-4" in m -> 1000000
         else -> null
     }
 }

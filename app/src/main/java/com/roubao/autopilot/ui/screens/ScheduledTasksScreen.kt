@@ -1,5 +1,6 @@
 package com.roubao.autopilot.ui.screens
 
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -431,7 +432,8 @@ fun ScheduledTasksScreen(onBack: () -> Unit) {
 
     fun persist(updated: List<ScheduledTask>) {
         tasks = updated
-        TaskScheduler.rescheduleAll(context)
+        // 用户刚编辑/开关/删除：旧时间的兜底 Worker 必须清掉再排新的。
+        TaskScheduler.rescheduleAll(context, replacePendingFallback = true)
     }
 
     Column(
@@ -561,6 +563,11 @@ fun ScheduledTasksScreen(onBack: () -> Unit) {
             onRunNow = if (editing != null) {
                 {
                     TaskScheduler.runNow(context, editing!!.id)
+                    Toast.makeText(
+                        context,
+                        "已开始试运行，结果会发通知",
+                        Toast.LENGTH_SHORT
+                    ).show()
                     editing = null
                 }
             } else null
@@ -602,15 +609,31 @@ private fun TaskCard(task: ScheduledTask, onToggle: (Boolean) -> Unit, onClick: 
                 )
             }
             Spacer(modifier = Modifier.width(16.dp))
-            Text(
-                text = task.instruction,
-                fontSize = 14.sp,
-                color = colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-                lineHeight = 20.sp
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = task.instruction,
+                    fontSize = 14.sp,
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 20.sp
+                )
+                if (task.lastResult.isNotBlank()) {
+                    val whenLabel = if (task.lastFinishedAt > 0L) {
+                        SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
+                            .format(Date(task.lastFinishedAt)) + " "
+                    } else {
+                        ""
+                    }
+                    Text(
+                        text = "最近：$whenLabel${task.lastResult}",
+                        fontSize = 12.sp,
+                        color = colors.textHint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             Spacer(modifier = Modifier.width(8.dp))
             Switch(
                 checked = task.enabled,
@@ -679,7 +702,7 @@ private fun TaskEditDialog(
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
                     )
-                    TimeStepper(value = minute, range = 0..59, step = 5, onChange = { minute = it })
+                    TimeStepper(value = minute, range = 0..59, step = 1, onChange = { minute = it })
                 }
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -736,7 +759,12 @@ private fun TaskEditDialog(
                                 minute = minute,
                                 repeat = repeat,
                                 enabled = true,
-                                lastRunAt = if (repeat == TaskRepeat.ONCE) 0L else initial.lastRunAt
+                                lastRunAt = if (repeat == TaskRepeat.ONCE) 0L else initial.lastRunAt,
+                                lastRunScheduledFor = if (repeat == TaskRepeat.ONCE) {
+                                    0L
+                                } else {
+                                    initial.lastRunScheduledFor
+                                }
                             )
                         )
                     }
