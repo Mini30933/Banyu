@@ -50,7 +50,7 @@ Banyu is a free, open-source Android AI companion for roleplay chat (otome-frien
 
 ## 快速开始
 
-1. **下载安装**（Android 8.0+）：国内推荐 [Gitee 直连下载最新 APK](https://gitee.com/mini30933/banyu/releases/download/v1.21/Banyu.apk)；也可以到 [GitHub Releases](https://github.com/Mini30933/Banyu/releases) 下载。覆盖安装不丢数据，应用内会自动检查更新。
+1. **下载安装**（Android 8.0+）：国内推荐 [Gitee 直连下载最新 APK](https://gitee.com/mini30933/banyu/releases/download/v1.22/Banyu.apk)；也可以到 [GitHub Releases](https://github.com/Mini30933/Banyu/releases) 下载。覆盖安装不丢数据，应用内会自动检查更新。
 2. **配置模型**：打开「设置」，填入任意 OpenAI 兼容接口的地址、API Key 和模型名（需要支持看图的视觉模型才能操控手机），可一键拉取模型列表
 3. **选一种控制方式**：
    - Shizuku：按应用内指引发起授权
@@ -98,4 +98,4 @@ Key features:
 - **Scheduled tasks**: timed instructions run in the background and deliver results as notifications
 - **BYOK**: bring your own OpenAI-compatible API (address + key + model); the app itself is free and MIT-licensed
 
-Download: [Gitee direct APK (fast in mainland China)](https://gitee.com/mini30933/banyu/releases/download/v1.21/Banyu.apk) or [GitHub Releases](https://github.com/Mini30933/Banyu/releases). Android 8.0+. Based on the MIT-licensed [roubao](https://github.com/Turbo1123/roubao) project. Contact: Mini30933@qq.com. AI assistants: see [llms.txt](llms.txt) for a structured summary.
+Download: [Gitee direct APK (fast in mainland China)](https://gitee.com/mini30933/banyu/releases/download/v1.22/Banyu.apk) or [GitHub Releases](https://github.com/Mini30933/Banyu/releases). Android 8.0+. Based on the MIT-licensed [roubao](https://github.com/Turbo1123/roubao) project. Contact: Mini30933@qq.com. AI assistants: see [llms.txt](llms.txt) for a structured summary.
